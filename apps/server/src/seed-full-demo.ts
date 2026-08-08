@@ -250,7 +250,7 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
         const notesVal = rnd([undefined, 'Yêu cầu phòng tầng cao', 'Khách VIP', 'Có trẻ em', undefined]);
 
         const booking = await bookingRepo.save(bookingRepo.create({
-            bookingCode: genBookingCode(),
+            bookingCode: bookingCode(),
             guestId: guest.id,
             propertyId: pid,
             checkIn,
