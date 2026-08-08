@@ -25,7 +25,27 @@ async function bootstrap() {
     .map((o) => o.trim())
     .filter((o) => !!o);
 
-  const allowedOrigins = [...new Set([...originList, 'http://localhost:3000', 'http://localhost:3001', 'http://localhost:3002'])];
+  const allowedOrigins = [...new Set([
+    ...originList,
+    'http://localhost:3000',
+    'http://localhost:3001',
+    'http://localhost:3002',
+    'https://client--hotel-management--tcw4z7q4ynpm.code.run',
+    'https://server--hotel-management--tcw4z7q4ynpm.code.run',
+  ])];
+
+  const isAllowedOrigin = (origin: string) => {
+    return allowedOrigins.some((allowedOrigin) => {
+      if (allowedOrigin === '*') return true;
+      if (allowedOrigin === origin) return true;
+      if (allowedOrigin.includes('*')) {
+        const escaped = allowedOrigin.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+        const pattern = new RegExp(`^${escaped}$`);
+        return pattern.test(origin);
+      }
+      return false;
+    });
+  };
 
   console.log('CORS Origins configured:', allowedOrigins);
 
@@ -34,25 +54,22 @@ async function bootstrap() {
       origin: string | undefined,
       callback: (err: Error | null, allow?: boolean) => void,
     ) => {
-      // Allow requests with no origin (same-origin, mobile apps, Postman, etc.)
       if (!origin) {
         callback(null, true);
         return;
       }
 
-      // Check if origin is in the allowed list
-      if (allowedOrigins.includes(origin)) {
+      if (isAllowedOrigin(origin)) {
         callback(null, true);
         return;
       }
 
-      // Log rejected origin for debugging
       console.warn('CORS rejected origin:', origin);
       callback(null, false);
     },
     credentials: true,
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
-    allowedHeaders: 'Content-Type, Accept, Authorization',
+    allowedHeaders: 'Content-Type, Accept, Authorization, X-Requested-With',
   });
 
   // Global validation pipe

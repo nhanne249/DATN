@@ -53,21 +53,28 @@ export class AuthController {
   private setTokenCookie(res: Response, accessToken: string) {
     const expiresInStr = this.config.get<string>('JWT_ACCESS_EXPIRES', '25h');
     const maxAge = this.parseDurationMs(expiresInStr, 25 * 60 * 60 * 1000);
+    const secureCookie = this.config.get<string>('COOKIE_SECURE', 'true') === 'true';
+    const sameSiteMode = secureCookie ? (this.config.get<string>('COOKIE_SAMESITE', 'none') as 'lax' | 'none' | 'strict') : 'lax';
+
     res.cookie('accessToken', accessToken, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
+      secure: secureCookie,
+      sameSite: sameSiteMode,
       maxAge,
+      path: '/',
     });
   }
 
   private setRefreshTokenCookie(res: Response, refreshToken: string) {
     const expiresInStr = this.config.get<string>('JWT_REFRESH_EXPIRES', '90d');
     const maxAge = this.parseDurationMs(expiresInStr, 90 * 24 * 60 * 60 * 1000);
+    const secureCookie = this.config.get<string>('COOKIE_SECURE', 'true') === 'true';
+    const sameSiteMode = secureCookie ? (this.config.get<string>('COOKIE_SAMESITE', 'none') as 'lax' | 'none' | 'strict') : 'lax';
+
     res.cookie('refreshToken', refreshToken, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
+      secure: secureCookie,
+      sameSite: sameSiteMode,
       maxAge,
       path: '/',
     });

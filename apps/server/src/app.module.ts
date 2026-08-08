@@ -31,11 +31,29 @@ import { DashboardModule } from './dashboard/dashboard.module';
 import { PermissionModule } from './permission/permission.module';
 import { AdminModule } from './admin/admin.module';
 import { PropertyAccessGuard } from './auth/guards/property-access.guard';
+import { KeepAliveSignal } from './keepalive/keepalive-signal.entity';
 import * as fs from 'fs';
 import { tmpdir } from 'os';
 
 const UPLOAD_ROOT =
   process.env.UPLOAD_DIR || join(tmpdir(), 'hotel-management-uploads');
+
+export const resolveTypeOrmSslConfig = (config: ConfigService) => {
+  const sslEnabled = config.get<string>('DB_SSL') === 'true' || config.get<string>('DB_SSL') === '1';
+  if (!sslEnabled) {
+    return false;
+  }
+
+  const rejectUnauthorizedValue = config.get<string>('DB_SSL_REJECT_UNAUTHORIZED');
+  const rejectUnauthorized = rejectUnauthorizedValue === 'true' || rejectUnauthorizedValue === '1';
+  const caPath = config.get<string>('DB_SSL_CA_PATH');
+  const ca = caPath ? fs.readFileSync(caPath).toString() : undefined;
+
+  return {
+    rejectUnauthorized,
+    ...(ca ? { ca } : {}),
+  };
+};
 
 @Module({
   imports: [
@@ -46,11 +64,11 @@ const UPLOAD_ROOT =
     }),
     ConfigModule.forRoot({ isGlobal: true }),
     CacheModule.register({ isGlobal: true, ttl: 60000, max: 500 }),
+    TypeOrmModule.forFeature([KeepAliveSignal]),
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
-        const isSsl = config.get<string>('DB_SSL') === 'true';
         return {
           type: 'postgres',
           host: config.get<string>('DB_HOST'),
@@ -60,17 +78,7 @@ const UPLOAD_ROOT =
           database: config.get<string>('DB_NAME'),
           autoLoadEntities: true,
           synchronize: true, // Note: Set to false in production
-          ssl: isSsl
-            ? {
-                rejectUnauthorized:
-                  config.get<string>('DB_SSL_REJECT_UNAUTHORIZED') === 'true',
-                ca: config.get<string>('DB_SSL_CA_PATH')
-                  ? fs
-                      .readFileSync(config.get<string>('DB_SSL_CA_PATH')!)
-                      .toString()
-                  : undefined,
-              }
-            : false,
+          ssl: resolveTypeOrmSslConfig(config),
         };
       },
     }),
@@ -100,4 +108,4 @@ const UPLOAD_ROOT =
   controllers: [AppController],
   providers: [AppService, PropertyAccessGuard],
 })
-export class AppModule {}
+export class AppModule { }
