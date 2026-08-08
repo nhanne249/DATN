@@ -146,11 +146,11 @@ export class SeedService implements OnApplicationBootstrap {
 
         // ── Room Types ──
         const roomTypesData = [
-      { name: 'Phòng Standard', code: 'STD', kind: RoomTypeKind.ROOM },
-      { name: 'Phòng Deluxe', code: 'DLX', kind: RoomTypeKind.ROOM },
-      { name: 'Phòng Suite', code: 'SUT', kind: RoomTypeKind.ROOM },
-      { name: 'Phòng Family', code: 'FAM', kind: RoomTypeKind.ROOM },
-      { name: 'Phòng VIP', code: 'VIP', kind: RoomTypeKind.ROOM },
+            { name: 'Phòng Standard', code: 'STD', kind: RoomTypeKind.ROOM },
+            { name: 'Phòng Deluxe', code: 'DLX', kind: RoomTypeKind.ROOM },
+            { name: 'Phòng Suite', code: 'SUT', kind: RoomTypeKind.ROOM },
+            { name: 'Phòng Family', code: 'FAM', kind: RoomTypeKind.ROOM },
+            { name: 'Phòng VIP', code: 'VIP', kind: RoomTypeKind.ROOM },
 
         const roomTypes: RoomType[] = [];
         for (const rt of roomTypesData) {
