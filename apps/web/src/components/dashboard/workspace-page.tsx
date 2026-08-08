@@ -64,7 +64,7 @@ export function WorkspacePage({
               onClick={action.onClick}
               disabled={action.disabled || action.loading}
             >
-              {action.loading ? 'Dang xu ly...' : action.label}
+              {action.loading ? 'Đang xử lý...' : action.label}
             </Button>
           ))}
         </div>
@@ -90,7 +90,7 @@ export function WorkspacePage({
         <Card className="border-gray-200 bg-gray-50">
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <CardTitle className="text-base text-white">Danh sach cong viec</CardTitle>
+              <CardTitle className="text-base text-white">Danh sách công việc</CardTitle>
               <div className="flex flex-wrap items-center gap-2">
                 <Input
                   readOnly

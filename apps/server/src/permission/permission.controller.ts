@@ -94,10 +94,117 @@ class AssignCustomRoleDto {
 export class PermissionController {
   constructor(private readonly permissionService: PermissionService) {}
 
-  /**
-   * Get the fine-grained permissions of the currently authenticated user.
-   * Frontend uses this to determine which pages and actions are accessible.
-   */
+  // ── Resources ────────────────────────────────────────────────────────────
+
+  @Get('resources')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List all permission resources' })
+  getResources() {
+    return this.permissionService.getAllResources();
+  }
+
+  @Post('resources')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Create a new permission resource' })
+  createResource(@Body() dto: { key: string; name: string; type: string }) {
+    return this.permissionService.createResource(dto);
+  }
+
+  @Patch('resources/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Update a permission resource' })
+  updateResource(@Param('id') id: string, @Body() dto: { name?: string; type?: string; isActive?: boolean }) {
+    return this.permissionService.updateResource(id, dto);
+  }
+
+  @Delete('resources/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Delete a permission resource' })
+  deleteResource(@Param('id') id: string) {
+    return this.permissionService.deleteResource(id);
+  }
+
+  // ── Actions ──────────────────────────────────────────────────────────────
+
+  @Get('actions')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List all permission actions' })
+  getActions() {
+    return this.permissionService.getAllActions();
+  }
+
+  @Post('actions')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Create a new permission action' })
+  createAction(@Body() dto: { code: string; name: string }) {
+    return this.permissionService.createAction(dto);
+  }
+
+  @Patch('actions/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Update a permission action' })
+  updateAction(@Param('id') id: string, @Body() dto: { name?: string; isActive?: boolean }) {
+    return this.permissionService.updateAction(id, dto);
+  }
+
+  @Delete('actions/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Delete a permission action' })
+  deleteAction(@Param('id') id: string) {
+    return this.permissionService.deleteAction(id);
+  }
+
+  // ── Permission Matrix ────────────────────────────────────────────────────
+
+  @Get('matrix')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get the full permission matrix (roles × resources × actions)' })
+  getMatrix() {
+    return this.permissionService.getFullPermissionMatrix();
+  }
+
+  @Put('matrix/:roleId/:resourceId')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Update allowed actions for a role on a resource' })
+  updateMatrixCell(
+    @Param('roleId') roleId: string,
+    @Param('resourceId') resourceId: string,
+    @Body() dto: { actionIds: string[] },
+  ) {
+    return this.permissionService.updateRolePermission(roleId, resourceId, dto.actionIds);
+  }
+
+  @Put('matrix/:roleId')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Bulk update all permissions for a role' })
+  bulkUpdateMatrix(
+    @Param('roleId') roleId: string,
+    @Body() dto: { permissions: { resourceId: string; actionIds: string[] }[] },
+  ) {
+    return this.permissionService.bulkUpdateRolePermissions(roleId, dto.permissions);
+  }
+
+  // ── My Permissions ───────────────────────────────────────────────────────
   @Get('me')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()

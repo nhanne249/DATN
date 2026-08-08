@@ -26,7 +26,7 @@ import { MANAGEMENT_ROLES } from '../auth/constants/role-groups.constant';
 @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
 @Roles(...MANAGEMENT_ROLES)
 export class SettingsController {
-  constructor(private readonly settingsService: SettingsService) {}
+  constructor(private readonly settingsService: SettingsService) { }
 
   @Get('categories')
   @RequirePermission('entity.permission', 'view')
@@ -97,6 +97,118 @@ export class SettingsController {
   @RequirePermission('entity.permission', 'delete')
   removePrintTemplate(@Param('id') id: string) {
     return this.settingsService.removePrintTemplate(id);
+  }
+
+  // ===== PAYMENT METHODS =====
+  @Get('payment-methods')
+  @RequirePermission('entity.permission', 'view')
+  getPaymentMethods(@Query('propertyId') propertyId: string) {
+    return this.settingsService.getPaymentMethods(propertyId);
+  }
+
+  @Post('payment-methods')
+  @RequirePermission('entity.permission', 'create')
+  createPaymentMethod(@Body() dto: { name: string; propertyId: string }) {
+    return this.settingsService.createPaymentMethod(dto);
+  }
+
+  @Patch('payment-methods/:id')
+  @RequirePermission('entity.permission', 'update')
+  updatePaymentMethod(
+    @Param('id') id: string,
+    @Body() dto: { name?: string; isActive?: boolean },
+  ) {
+    return this.settingsService.updatePaymentMethod(id, dto);
+  }
+
+  @Delete('payment-methods/:id')
+  @RequirePermission('entity.permission', 'delete')
+  removePaymentMethod(@Param('id') id: string) {
+    return this.settingsService.removePaymentMethod(id);
+  }
+
+  // ===== BANK ACCOUNTS =====
+  @Get('bank-accounts')
+  @RequirePermission('entity.permission', 'view')
+  getBankAccounts(@Query('propertyId') propertyId: string) {
+    return this.settingsService.getBankAccounts(propertyId);
+  }
+
+  @Post('bank-accounts')
+  @RequirePermission('entity.permission', 'create')
+  createBankAccount(@Body() dto: { bankName: string; accountNumber: string; accountName: string; branch?: string; isDefault?: boolean; propertyId: string }) {
+    return this.settingsService.createBankAccount(dto);
+  }
+
+  @Patch('bank-accounts/:id')
+  @RequirePermission('entity.permission', 'update')
+  updateBankAccount(
+    @Param('id') id: string,
+    @Body() dto: { bankName?: string; accountNumber?: string; accountName?: string; branch?: string; isDefault?: boolean },
+  ) {
+    return this.settingsService.updateBankAccount(id, dto);
+  }
+
+  @Delete('bank-accounts/:id')
+  @RequirePermission('entity.permission', 'delete')
+  removeBankAccount(@Param('id') id: string) {
+    return this.settingsService.removeBankAccount(id);
+  }
+
+  // ===== BOOKING SOURCES =====
+  @Get('sources')
+  @RequirePermission('entity.permission', 'view')
+  getBookingSources(@Query('propertyId') propertyId: string) {
+    return this.settingsService.getBookingSources(propertyId);
+  }
+
+  @Post('sources')
+  @RequirePermission('entity.permission', 'create')
+  createBookingSource(@Body() dto: { name: string; type?: string; propertyId: string }) {
+    return this.settingsService.createBookingSource(dto);
+  }
+
+  @Patch('sources/:id')
+  @RequirePermission('entity.permission', 'update')
+  updateBookingSource(
+    @Param('id') id: string,
+    @Body() dto: { name?: string; type?: string; isActive?: boolean },
+  ) {
+    return this.settingsService.updateBookingSource(id, dto);
+  }
+
+  @Delete('sources/:id')
+  @RequirePermission('entity.permission', 'delete')
+  removeBookingSource(@Param('id') id: string) {
+    return this.settingsService.removeBookingSource(id);
+  }
+
+  // ===== LABELS =====
+  @Get('labels')
+  @RequirePermission('entity.permission', 'view')
+  getLabels(@Query('propertyId') propertyId: string) {
+    return this.settingsService.getLabels(propertyId);
+  }
+
+  @Post('labels')
+  @RequirePermission('entity.permission', 'create')
+  createLabel(@Body() dto: { name: string; color?: string; propertyId: string }) {
+    return this.settingsService.createLabel(dto);
+  }
+
+  @Patch('labels/:id')
+  @RequirePermission('entity.permission', 'update')
+  updateLabel(
+    @Param('id') id: string,
+    @Body() dto: { name?: string; color?: string },
+  ) {
+    return this.settingsService.updateLabel(id, dto);
+  }
+
+  @Delete('labels/:id')
+  @RequirePermission('entity.permission', 'delete')
+  removeLabel(@Param('id') id: string) {
+    return this.settingsService.removeLabel(id);
   }
 }
 

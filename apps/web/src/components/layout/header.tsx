@@ -1,8 +1,8 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Bell, Search, Globe, ChevronDown } from 'lucide-react';
+import { Bell, Search, Globe, ChevronDown, Hotel } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
     DropdownMenu,
@@ -11,18 +11,37 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from '@/components/ui/select';
 import { useAuthStore } from '@/store/use-auth-store';
 import { authService } from '@/features/auth/services/auth.service';
+import { adminService } from '@/features/admin/services/admin.service';
 import { toast } from 'sonner';
 
 export function Header() {
     const [mounted, setMounted] = React.useState(false);
     const router = useRouter();
-    const { user, logout } = useAuthStore();
+    const { user, activePropertyId, setActivePropertyId, logout } = useAuthStore();
+    const [properties, setProperties] = React.useState<Array<{ id: string; name: string }>>([]);
+    const isAdmin = user?.role === 'admin';
 
     React.useEffect(() => {
         setMounted(true);
     }, []);
+
+    // Load properties for admin selector
+    useEffect(() => {
+        if (!isAdmin || !mounted) return;
+        adminService.getProperties('active').then((res) => {
+            const list = (res.data || []).map((p: any) => ({ id: p.id, name: p.name }));
+            setProperties(list);
+        }).catch(() => { });
+    }, [isAdmin, mounted]);
 
     const handleLogout = async () => {
         try {
@@ -31,7 +50,7 @@ export function Header() {
             // Ignore API errors and still clear local state.
         } finally {
             logout();
-            toast.success('Da dang xuat');
+            toast.success('Đã đăng xuất');
             router.replace('/login');
         }
     };
@@ -58,6 +77,28 @@ export function Header() {
             </div>
 
             <div className="flex items-center gap-2">
+                {/* Admin property selector */}
+                {isAdmin && properties.length > 0 && (
+                    <div className="flex items-center gap-2 mr-2">
+                        <Hotel size={14} className="text-gray-400" />
+                        <Select
+                            value={activePropertyId || ''}
+                            onValueChange={(val) => setActivePropertyId(val)}
+                        >
+                            <SelectTrigger className="h-9 w-56 border-gray-200 bg-gray-50 text-sm text-gray-700">
+                                <SelectValue placeholder="Chọn khách sạn" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {properties.map((p) => (
+                                    <SelectItem key={p.id} value={p.id}>
+                                        {p.name}
+                                    </SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
+                    </div>
+                )}
+
                 <button className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm text-gray-500 hover:bg-gray-100 hover:text-blue-700 transition-colors">
                     <Globe size={16} />
                     <span>VI</span>

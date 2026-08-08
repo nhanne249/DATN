@@ -155,7 +155,8 @@ const menuItems: MenuItem[] = [
             { label: 'Thông tin', href: '/dashboard/settings/info' },
             { label: 'Người dùng', href: '/dashboard/settings/users' },
             { label: 'Tự động hóa', href: '/dashboard/settings/automation' },
-            { label: 'Phân quyền', href: '/dashboard/settings/permissions' },
+            { label: 'Phân quyền vai trò', href: '/dashboard/settings/permissions' },
+            { label: 'Quản lý quyền', href: '/dashboard/settings/permission-management' },
             { label: 'Quản lý nhãn', href: '/dashboard/settings/labels' },
             { label: 'Phân loại', href: '/dashboard/settings/categories' },
             { label: 'Nguồn', href: '/dashboard/settings/sources' },
@@ -233,7 +234,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                 };
             })
             .filter(Boolean) as MenuItem[];
-    }, [user?.role, allowedModules]);
+    }, [user?.role, allowedModules, permissionsMap]);
 
     const toggleGroup = (label: string) => {
         setExpandedGroups((prev) =>

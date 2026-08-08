@@ -18,16 +18,45 @@ export const canAccessPath = (
   if (!role) return false;
   if (FULL_ACCESS_ROLES.includes(role)) return true;
 
-  // Let internal_user access settings subpaths if they have users or permissions permission
-  if (role === 'internal_user' && pathname.startsWith('/dashboard/settings')) {
-    if (pathname.startsWith('/dashboard/settings/users')) {
-      return allowedModules ? allowedModules.includes('users') : true;
+  // ── Admin-only pages ─────────────────────────────────────────────────
+  const ADMIN_ONLY_PATHS = [
+    '/dashboard/settings/permission-management',
+    '/dashboard/admin/',
+  ];
+  if (ADMIN_ONLY_PATHS.some((p) => pathname.startsWith(p))) {
+    return role === 'admin';
+  }
+
+  // ── Settings sub-paths: check against permissionsMap ──────────────────
+  if (pathname.startsWith('/dashboard/settings')) {
+    // Map settings path to the correct module key for permission check
+    const settingsModuleMap: Record<string, string> = {
+      '/dashboard/settings/users': 'users',
+      '/dashboard/settings/permissions': 'permissions',
+      '/dashboard/settings/automation': 'tasks',
+      '/dashboard/settings/labels': 'rooms',
+      '/dashboard/settings/categories': 'rooms',
+      '/dashboard/settings/sources': 'bookings',
+      '/dashboard/settings/payment-methods': 'finance',
+      '/dashboard/settings/bank-accounts': 'finance',
+      '/dashboard/settings/templates': 'invoices',
+    };
+
+    // Find the most specific matching path
+    for (const [path, moduleKey] of Object.entries(settingsModuleMap)) {
+      if (pathname.startsWith(path)) {
+        // Check permissionsMap first, then allowedModules
+        if (permissionsMap?.[`page.${moduleKey}`]?.includes('view')) return true;
+        return allowedModules ? allowedModules.includes(moduleKey) : true;
+      }
     }
-    if (pathname.startsWith('/dashboard/settings/permissions')) {
-      return allowedModules ? allowedModules.includes('permissions') : true;
-    }
-    // Allow general settings if they have either user or permission management access
-    return allowedModules ? (allowedModules.includes('users') || allowedModules.includes('permissions')) : true;
+
+    // General settings page and info page — allow if user has any settings access
+    return allowedModules ? (
+      allowedModules.includes('users') ||
+      allowedModules.includes('permissions') ||
+      allowedModules.includes('rooms')
+    ) : true;
   }
 
   // Always allowed paths

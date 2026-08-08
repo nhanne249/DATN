@@ -19,7 +19,7 @@ export default function HelpPage() {
 
   const handleSearch = () => {
     if (!query.trim()) {
-      toast.error('Vui long nhap tu khoa tim kiem');
+      toast.error('Vui lòng nhập từ khóa tìm kiếm');
       return;
     }
 
@@ -41,9 +41,9 @@ export default function HelpPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-900">Tro giup va ho tro</h1>
+          <h1 className="text-2xl font-semibold text-gray-900">Trợ giúp và hỗ trợ</h1>
           <p className="mt-1 text-sm text-gray-500">
-            Trung tam tai lieu, FAQ va kenh lien he de xu ly su co nhanh.
+            Trung tâm tài liệu, FAQ và kênh liên hệ để xử lý sự cố nhanh.
           </p>
         </div>
         <Badge className="bg-blue-600/20 text-blue-300">
@@ -53,12 +53,12 @@ export default function HelpPage() {
 
       <Card className="border-gray-200 bg-gray-50">
         <CardHeader className="pb-3">
-          <CardTitle className="text-base text-gray-800">Tim nhanh tai lieu</CardTitle>
+          <CardTitle className="text-base text-gray-800">Tìm nhanh tài liệu</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="flex flex-wrap gap-2">
             <Input
-              placeholder="Nhap tu khoa: OTA, booking, invoice..."
+              placeholder="Nhập từ khóa: OTA, booking, invoice..."
               className="h-10 max-w-xl border-gray-300 bg-white text-gray-700"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -68,7 +68,7 @@ export default function HelpPage() {
               onClick={handleSearch}
               disabled={trackHelpSearch.isPending}
             >
-              {trackHelpSearch.isPending ? 'Dang tim...' : 'Tim kiem'}
+              {trackHelpSearch.isPending ? 'Đang tìm...' : 'Tìm kiếm'}
             </Button>
             <Button
               variant="outline"
@@ -76,7 +76,7 @@ export default function HelpPage() {
               onClick={handleOpenGuide}
               disabled={trackGuideOpen.isPending}
             >
-              {trackGuideOpen.isPending ? 'Dang mo...' : 'Mo guide nhanh'}
+              {trackGuideOpen.isPending ? 'Đang mở...' : 'Mở guide nhanh'}
             </Button>
           </div>
         </CardContent>
@@ -88,7 +88,7 @@ export default function HelpPage() {
             <CardTitle className="text-sm text-gray-800">Onboarding</CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-gray-500">
-            Checklist 7 buoc setup he thong cho property moi.
+            Checklist 7 bước setup hệ thống cho property mới.
           </CardContent>
         </Card>
         <Card className="border-gray-200 bg-gray-50">
@@ -96,7 +96,7 @@ export default function HelpPage() {
             <CardTitle className="text-sm text-gray-800">Operations playbook</CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-gray-500">
-            Quy trinh xu ly check-in, check-out, cleaning va incident.
+            Quy trình xử lý check-in, check-out, cleaning và incident.
           </CardContent>
         </Card>
         <Card className="border-gray-200 bg-gray-50">
@@ -104,7 +104,7 @@ export default function HelpPage() {
             <CardTitle className="text-sm text-gray-800">API & Integrations</CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-gray-500">
-            Huong dan mapping webhooks, retries va monitoring logs.
+            Hướng dẫn mapping webhooks, retries và monitoring logs.
           </CardContent>
         </Card>
         <Card className="border-gray-200 bg-gray-50">
@@ -112,7 +112,7 @@ export default function HelpPage() {
             <CardTitle className="text-sm text-gray-800">Release notes</CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-gray-500">
-            Theo doi thay doi tinh nang moi va migration can thiet.
+            Theo dõi thay đổi tính năng mới và migration cần thiết.
           </CardContent>
         </Card>
       </div>

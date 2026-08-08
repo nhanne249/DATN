@@ -262,6 +262,184 @@ export class PermissionService implements OnModuleInit {
     }));
   }
 
+  // ── Resource CRUD ──────────────────────────────────────────────────────
+
+  async getAllResources() {
+    return this.authResourceRepo.find({ order: { type: 'ASC', key: 'ASC' } });
+  }
+
+  async getResource(id: string) {
+    const r = await this.authResourceRepo.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('Resource not found');
+    return r;
+  }
+
+  async createResource(dto: { key: string; name: string; type: string }) {
+    const existing = await this.authResourceRepo.findOne({ where: { key: dto.key } });
+    if (existing) throw new ForbiddenException('Resource key already exists');
+    const resource = this.authResourceRepo.create({
+      key: dto.key,
+      name: dto.name,
+      type: dto.type || 'ENTITY',
+      channel: 'ADMIN_WEB',
+      isLocked: false,
+      isActive: true,
+    });
+    return this.authResourceRepo.save(resource);
+  }
+
+  async updateResource(id: string, dto: { name?: string; type?: string; isActive?: boolean }) {
+    const resource = await this.authResourceRepo.findOne({ where: { id } });
+    if (!resource) throw new NotFoundException('Resource not found');
+    if (resource.isLocked) throw new ForbiddenException('Cannot modify a locked system resource');
+    Object.assign(resource, dto);
+    return this.authResourceRepo.save(resource);
+  }
+
+  async deleteResource(id: string) {
+    const resource = await this.authResourceRepo.findOne({ where: { id } });
+    if (!resource) throw new NotFoundException('Resource not found');
+    if (resource.isLocked) throw new ForbiddenException('Cannot delete a locked system resource');
+    await this.authRolePermissionRepo.delete({ resourceId: id });
+    await this.authResourceRepo.remove(resource);
+    return { success: true };
+  }
+
+  // ── Action CRUD ─────────────────────────────────────────────────────────
+
+  async getAllActions() {
+    return this.authActionRepo.find({ order: { code: 'ASC' } });
+  }
+
+  async getAction(id: string) {
+    const a = await this.authActionRepo.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('Action not found');
+    return a;
+  }
+
+  async createAction(dto: { code: string; name: string }) {
+    const existing = await this.authActionRepo.findOne({ where: { code: dto.code } });
+    if (existing) throw new ForbiddenException('Action code already exists');
+    const action = this.authActionRepo.create({
+      code: dto.code,
+      name: dto.name,
+      isSystem: false,
+      isActive: true,
+    });
+    return this.authActionRepo.save(action);
+  }
+
+  async updateAction(id: string, dto: { name?: string; isActive?: boolean }) {
+    const action = await this.authActionRepo.findOne({ where: { id } });
+    if (!action) throw new NotFoundException('Action not found');
+    if (action.isSystem) throw new ForbiddenException('Cannot modify a system action');
+    Object.assign(action, dto);
+    return this.authActionRepo.save(action);
+  }
+
+  async deleteAction(id: string) {
+    const action = await this.authActionRepo.findOne({ where: { id } });
+    if (!action) throw new NotFoundException('Action not found');
+    if (action.isSystem) throw new ForbiddenException('Cannot delete a system action');
+    await this.authRolePermissionRepo.delete({ actionId: id });
+    await this.authActionRepo.remove(action);
+    return { success: true };
+  }
+
+  // ── Full Permission Matrix ──────────────────────────────────────────────
+
+  async getAllRoles() {
+    const roles = await this.authRoleRepo.find({ where: { isActive: true }, order: { isSystem: 'DESC', code: 'ASC' } });
+    return roles;
+  }
+
+  async getFullPermissionMatrix() {
+    const [roles, resources, actions] = await Promise.all([
+      this.authRoleRepo.find({ where: { isActive: true }, order: { isSystem: 'DESC', code: 'ASC' } }),
+      this.authResourceRepo.find({ where: { isActive: true }, order: { type: 'ASC', key: 'ASC' } }),
+      this.authActionRepo.find({ where: { isActive: true }, order: { code: 'ASC' } }),
+    ]);
+
+    const allPerms = await this.authRolePermissionRepo.find({
+      where: { allowed: true },
+      relations: ['resource', 'action'],
+    });
+
+    // Build matrix: { roleId: { resourceId: [actionId, ...] } }
+    const matrix: Record<string, Record<string, string[]>> = {};
+    for (const p of allPerms) {
+      if (!matrix[p.roleId]) matrix[p.roleId] = {};
+      if (!matrix[p.roleId][p.resourceId]) matrix[p.roleId][p.resourceId] = [];
+      matrix[p.roleId][p.resourceId].push(p.actionId);
+    }
+
+    return { roles, resources, actions, matrix };
+  }
+
+  async updateRolePermission(
+    roleId: string,
+    resourceId: string,
+    actionIds: string[],
+  ) {
+    const role = await this.authRoleRepo.findOne({ where: { id: roleId } });
+    if (!role) throw new NotFoundException('Role not found');
+
+    // Delete existing permissions for this role+resource
+    await this.authRolePermissionRepo.delete({ roleId, resourceId });
+
+    // Insert new allowed actions
+    const toSave: AuthRolePermission[] = [];
+    for (const actionId of actionIds) {
+      const action = await this.authActionRepo.findOne({ where: { id: actionId, isActive: true } });
+      if (!action) continue;
+      toSave.push(
+        this.authRolePermissionRepo.create({
+          roleId,
+          resourceId,
+          actionId,
+          allowed: true,
+        }),
+      );
+    }
+    if (toSave.length > 0) {
+      await this.authRolePermissionRepo.save(toSave);
+    }
+
+    return { success: true, roleId, resourceId, actionIds };
+  }
+
+  async bulkUpdateRolePermissions(
+    roleId: string,
+    permissions: { resourceId: string; actionIds: string[] }[],
+  ) {
+    const role = await this.authRoleRepo.findOne({ where: { id: roleId } });
+    if (!role) throw new NotFoundException('Role not found');
+
+    // Clear all existing permissions for this role
+    await this.authRolePermissionRepo.delete({ roleId });
+
+    const toSave: AuthRolePermission[] = [];
+    for (const perm of permissions) {
+      for (const actionId of perm.actionIds) {
+        const action = await this.authActionRepo.findOne({ where: { id: actionId, isActive: true } });
+        if (!action) continue;
+        toSave.push(
+          this.authRolePermissionRepo.create({
+            roleId,
+            resourceId: perm.resourceId,
+            actionId,
+            allowed: true,
+          }),
+        );
+      }
+    }
+    if (toSave.length > 0) {
+      await this.authRolePermissionRepo.save(toSave);
+    }
+
+    return { success: true };
+  }
+
   // ── Custom Role CRUD ──────────────────────────────────────────────────────
 
   async getCustomRoles(propertyId: string): Promise<any[]> {

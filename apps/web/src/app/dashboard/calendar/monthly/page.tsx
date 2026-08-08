@@ -22,9 +22,9 @@ export default function MonthlyCalendarPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-900">Lich thang</h1>
+          <h1 className="text-2xl font-semibold text-gray-900">Lịch tháng</h1>
           <p className="mt-1 text-sm text-gray-500">
-            Theo doi cong suat theo tung ngay de chot chinh sach gia va han muc phong.
+            Theo dõi công suất theo từng ngày để chốt chính sách giá và hạn mức phòng.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -42,7 +42,7 @@ export default function MonthlyCalendarPage() {
             }
             disabled={exportMonthlyCalendar.isPending}
           >
-            {exportMonthlyCalendar.isPending ? 'Dang export...' : 'Export occupancy'}
+            {exportMonthlyCalendar.isPending ? 'Đang xuất...' : 'Export occupancy'}
           </Button>
         </div>
       </div>
@@ -63,7 +63,7 @@ export default function MonthlyCalendarPage() {
 
             {isLoading ? (
               <div className="rounded-lg border border-gray-200 bg-white/60 p-8 text-center text-sm text-gray-500">
-                Dang tai du lieu lich thang...
+                Đang tải dữ liệu lịch tháng...
               </div>
             ) : (
               <div className="grid grid-cols-7 gap-2">

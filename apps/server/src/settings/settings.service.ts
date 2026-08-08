@@ -29,7 +29,7 @@ export class SettingsService {
     private readonly categoryRepo: Repository<Category>,
     @InjectRepository(PrintTemplate)
     private readonly printTemplateRepo: Repository<PrintTemplate>,
-  ) {}
+  ) { }
 
   // ===== PAYMENT METHODS =====
   getPaymentMethods(propertyId: string) {
@@ -42,6 +42,20 @@ export class SettingsService {
   createPaymentMethod(dto: CreatePaymentMethodDto) {
     const method = this.paymentMethodRepo.create(dto);
     return this.paymentMethodRepo.save(method);
+  }
+
+  async updatePaymentMethod(id: string, dto: Partial<CreatePaymentMethodDto>) {
+    const method = await this.paymentMethodRepo.findOne({ where: { id } });
+    if (!method) throw new NotFoundException('Payment method not found');
+    Object.assign(method, dto);
+    return this.paymentMethodRepo.save(method);
+  }
+
+  async removePaymentMethod(id: string) {
+    const method = await this.paymentMethodRepo.findOne({ where: { id } });
+    if (!method) throw new NotFoundException('Payment method not found');
+    await this.paymentMethodRepo.remove(method);
+    return { success: true };
   }
 
   // ===== BANK ACCOUNTS =====
@@ -63,6 +77,57 @@ export class SettingsService {
     return this.bankAccountRepo.save(account);
   }
 
+  async updateBankAccount(id: string, dto: Partial<CreateBankAccountDto>) {
+    const account = await this.bankAccountRepo.findOne({ where: { id } });
+    if (!account) throw new NotFoundException('Bank account not found');
+    if (dto.isDefault) {
+      await this.bankAccountRepo.update(
+        { propertyId: account.propertyId, isDefault: true },
+        { isDefault: false },
+      );
+    }
+    Object.assign(account, dto);
+    return this.bankAccountRepo.save(account);
+  }
+
+  async removeBankAccount(id: string) {
+    const account = await this.bankAccountRepo.findOne({ where: { id } });
+    if (!account) throw new NotFoundException('Bank account not found');
+    await this.bankAccountRepo.remove(account);
+    return { success: true };
+  }
+
+  // ===== BOOKING SOURCES =====
+  getBookingSources(propertyId: string) {
+    return this.bookingSourceRepo.find({
+      where: { propertyId },
+      order: { createdAt: 'ASC' },
+    });
+  }
+
+  createBookingSource(dto: { name: string; type?: string; propertyId: string }) {
+    const source = this.bookingSourceRepo.create({
+      name: dto.name,
+      type: dto.type || 'direct',
+      propertyId: dto.propertyId,
+    });
+    return this.bookingSourceRepo.save(source);
+  }
+
+  async updateBookingSource(id: string, dto: { name?: string; type?: string; isActive?: boolean }) {
+    const source = await this.bookingSourceRepo.findOne({ where: { id } });
+    if (!source) throw new NotFoundException('Booking source not found');
+    Object.assign(source, dto);
+    return this.bookingSourceRepo.save(source);
+  }
+
+  async removeBookingSource(id: string) {
+    const source = await this.bookingSourceRepo.findOne({ where: { id } });
+    if (!source) throw new NotFoundException('Booking source not found');
+    await this.bookingSourceRepo.remove(source);
+    return { success: true };
+  }
+
   // ===== LABELS =====
   getLabels(propertyId: string) {
     return this.labelRepo.find({
@@ -74,6 +139,20 @@ export class SettingsService {
   createLabel(dto: CreateLabelDto) {
     const label = this.labelRepo.create(dto);
     return this.labelRepo.save(label);
+  }
+
+  async updateLabel(id: string, dto: Partial<CreateLabelDto>) {
+    const label = await this.labelRepo.findOne({ where: { id } });
+    if (!label) throw new NotFoundException('Label not found');
+    Object.assign(label, dto);
+    return this.labelRepo.save(label);
+  }
+
+  async removeLabel(id: string) {
+    const label = await this.labelRepo.findOne({ where: { id } });
+    if (!label) throw new NotFoundException('Label not found');
+    await this.labelRepo.remove(label);
+    return { success: true };
   }
 
   // ===== CATEGORIES =====

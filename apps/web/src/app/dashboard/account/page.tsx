@@ -85,12 +85,12 @@ export default function AccountPage() {
 
   const handleUpdatePassword = () => {
     if (!password.currentPassword || !password.newPassword || !password.confirmPassword) {
-      toast.error('Vui long nhap day du thong tin mat khau');
+      toast.error('Vui lòng nhập đầy đủ thông tin mật khẩu');
       return;
     }
 
     if (password.newPassword !== password.confirmPassword) {
-      toast.error('Mat khau moi khong khop');
+      toast.error('Mật khẩu mới không khớp');
       return;
     }
 
@@ -109,9 +109,9 @@ export default function AccountPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-900">Tai khoan ca nhan</h1>
+          <h1 className="text-2xl font-semibold text-gray-900">Tài khoản cá nhân</h1>
           <p className="mt-1 text-sm text-gray-500">
-            Quan ly thong tin dang nhap, bao mat va tuy chinh thong bao.
+            Quản lý thông tin đăng nhập, bảo mật và tùy chỉnh thông báo.
           </p>
         </div>
         <Badge className="bg-emerald-600/20 text-emerald-700">Role: {user?.role || 'loading'}</Badge>
@@ -120,12 +120,12 @@ export default function AccountPage() {
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
         <Card className="border-gray-200 bg-gray-50">
           <CardHeader>
-            <CardTitle className="text-base text-gray-800">Thong tin co ban</CardTitle>
+            <CardTitle className="text-base text-gray-800">Thông tin cơ bản</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-2">
-                <label className="text-xs uppercase tracking-wide text-gray-400">Ho ten</label>
+                <label className="text-xs uppercase tracking-wide text-gray-400">Họ tên</label>
                 <Input
                   value={profile.name}
                   className="border-gray-300 bg-white text-gray-700"
@@ -133,7 +133,7 @@ export default function AccountPage() {
                 />
               </div>
               <div className="space-y-2">
-                <label className="text-xs uppercase tracking-wide text-gray-400">So dien thoai</label>
+                <label className="text-xs uppercase tracking-wide text-gray-400">Số điện thoại</label>
                 <Input
                   value={profile.phone}
                   className="border-gray-300 bg-white text-gray-700"
@@ -159,23 +159,23 @@ export default function AccountPage() {
                 onClick={handleSaveProfile}
                 disabled={updateAccountProfile.isPending}
               >
-                {updateAccountProfile.isPending ? 'Dang luu...' : 'Luu thay doi'}
+                {updateAccountProfile.isPending ? 'Đang lưu...' : 'Lưu thay đổi'}
               </Button>
               <Button
                 variant="outline"
                 className="border-gray-300 bg-white text-gray-600"
                 onClick={handleResetProfile}
               >
-                Dat lai
+                Đặt lại
               </Button>
             </div>
 
             <div className="rounded-lg border border-gray-200 bg-white/70 p-4">
-              <h3 className="text-sm font-medium text-gray-900">Doi mat khau</h3>
+              <h3 className="text-sm font-medium text-gray-900">Đổi mật khẩu</h3>
               <div className="mt-3 grid gap-3 md:grid-cols-3">
                 <Input
                   type="password"
-                  placeholder="Mat khau hien tai"
+                  placeholder="Mật khẩu hiện tại"
                   className="border-gray-300 bg-white text-gray-700"
                   value={password.currentPassword}
                   onChange={(e) =>
@@ -184,7 +184,7 @@ export default function AccountPage() {
                 />
                 <Input
                   type="password"
-                  placeholder="Mat khau moi"
+                  placeholder="Mật khẩu mới"
                   className="border-gray-300 bg-white text-gray-700"
                   value={password.newPassword}
                   onChange={(e) =>
@@ -193,7 +193,7 @@ export default function AccountPage() {
                 />
                 <Input
                   type="password"
-                  placeholder="Xac nhan mat khau moi"
+                  placeholder="Xác nhận mật khẩu mới"
                   className="border-gray-300 bg-white text-gray-700"
                   value={password.confirmPassword}
                   onChange={(e) =>
@@ -207,7 +207,7 @@ export default function AccountPage() {
                 onClick={handleUpdatePassword}
                 disabled={updateAccountPassword.isPending}
               >
-                {updateAccountPassword.isPending ? 'Dang cap nhat...' : 'Cap nhat mat khau'}
+                {updateAccountPassword.isPending ? 'Đang cập nhật...' : 'Cập nhật mật khẩu'}
               </Button>
             </div>
           </CardContent>
@@ -215,7 +215,7 @@ export default function AccountPage() {
 
         <Card className="border-gray-200 bg-gray-50">
           <CardHeader>
-            <CardTitle className="text-base text-gray-800">Bao mat va thiet bi</CardTitle>
+            <CardTitle className="text-base text-gray-800">Bảo mật và thiết bị</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 text-sm text-gray-600">
             <div className="rounded-lg border border-gray-200 bg-white/70 p-3">
@@ -242,13 +242,13 @@ export default function AccountPage() {
             <div className="rounded-lg border border-gray-200 bg-white/70 p-3">
               <p className="font-medium text-gray-900">Session active</p>
               <p className="mt-1 text-xs text-gray-500">
-                {security?.activeSessionsEstimate || 0} session dang hoat dong
+                {security?.activeSessionsEstimate || 0} session đang hoạt động
               </p>
             </div>
             <div className="rounded-lg border border-gray-200 bg-white/70 p-3">
-              <p className="font-medium text-gray-900">Canh bao dang nhap</p>
+              <p className="font-medium text-gray-900">Cảnh báo đăng nhập</p>
               <p className="mt-1 text-xs text-gray-500">
-                IP gan nhat: {security?.lastKnownIp || 'N/A'}
+                IP gần nhất: {security?.lastKnownIp || 'N/A'}
               </p>
             </div>
             <Button
@@ -257,12 +257,12 @@ export default function AccountPage() {
               onClick={() => logoutAllSessions.mutate()}
               disabled={logoutAllSessions.isPending}
             >
-              {logoutAllSessions.isPending ? 'Dang xu ly...' : 'Dang xuat tat ca thiet bi'}
+              {logoutAllSessions.isPending ? 'Đang xử lý...' : 'Đăng xuất tất cả thiết bị'}
             </Button>
           </CardContent>
         </Card>
       </div>
-      {isLoading ? <p className="text-xs text-gray-400">Dang dong bo profile tu API...</p> : null}
+      {isLoading ? <p className="text-xs text-gray-400">Đang đồng bộ profile từ API...</p> : null}
 
       {/* 2FA Setup Dialog */}
       <Dialog open={twoFADialog === 'setup'} onOpenChange={() => setTwoFADialog(null)}>

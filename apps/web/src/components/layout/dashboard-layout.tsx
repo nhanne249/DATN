@@ -60,7 +60,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
         if (!canAccessPath(user?.role, pathname, allowedModules, permissionsMap)) {
             router.replace(getDefaultPathForRole(user?.role, allowedModules));
         }
-    }, [hasHydrated, pathname, user, router, allowedModules]);
+    }, [hasHydrated, pathname, user, router, allowedModules, permissionsMap]);
 
     if (!hasHydrated) {
         return (
@@ -72,7 +72,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
         return null;
     }
 
-    if (!canAccessPath(user?.role, pathname, allowedModules)) {
+    if (!canAccessPath(user?.role, pathname, allowedModules, permissionsMap)) {
         return null;
     }
 

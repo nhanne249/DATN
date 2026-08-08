@@ -114,18 +114,18 @@ export const usePortalMutation = (propertyId?: string) => {
 
   const createCalendarShare = useMutation({
     mutationFn: portalService.createCalendarShare,
-    ...withSuccess('Da tao link chia se'),
+    ...withSuccess('Đã tạo link chia sẻ'),
   });
 
   const revokeCalendarShare = useMutation({
     mutationFn: ({ id, propertyId: pid }: { id: string; propertyId: string }) =>
       portalService.revokeCalendarShare(id, pid),
-    ...withSuccess('Da thu hoi link chia se'),
+    ...withSuccess('Đã thu hồi link chia sẻ'),
   });
 
   const createChannelRestriction = useMutation({
     mutationFn: portalService.createChannelRestriction,
-    ...withSuccess('Da tao han che kenh'),
+    ...withSuccess('Đã tạo hạn chế kênh'),
   });
 
   const updateChannelRestriction = useMutation({
@@ -143,23 +143,23 @@ export const usePortalMutation = (propertyId?: string) => {
         status?: string;
       };
     }) => portalService.updateChannelRestriction(id, payload),
-    ...withSuccess('Da cap nhat han che kenh'),
+    ...withSuccess('Đã cập nhật hạn chế kênh'),
   });
 
   const bulkApplyRestrictions = useMutation({
     mutationFn: portalService.bulkApplyRestrictions,
-    ...withSuccess('Da ap dung hang loat han che'),
+    ...withSuccess('Đã áp dụng hàng loạt hạn chế'),
   });
 
   const connectChannel = useMutation({
     mutationFn: portalService.connectChannel,
-    ...withSuccess('Da ket noi kenh moi'),
+    ...withSuccess('Đã kết nối kênh mới'),
   });
 
   const refreshChannel = useMutation({
     mutationFn: ({ id, propertyId: pid }: { id: string; propertyId: string }) =>
       portalService.refreshChannel(id, pid),
-    ...withSuccess('Da refresh kenh'),
+    ...withSuccess('Đã làm mới kênh'),
   });
 
   const assignChannelMessage = useMutation({
@@ -170,92 +170,92 @@ export const usePortalMutation = (propertyId?: string) => {
       id: string;
       payload: { propertyId: string; assignee: string; note?: string };
     }) => portalService.assignChannelMessage(id, payload),
-    ...withSuccess('Da gan nguoi xu ly tin nhan'),
+    ...withSuccess('Đã gán người xử lý tin nhắn'),
   });
 
   const createMessageTemplate = useMutation({
     mutationFn: portalService.createMessageTemplate,
-    ...withSuccess('Da tao template tin nhan'),
+    ...withSuccess('Đã tạo template tin nhắn'),
   });
 
   const recalculateAllocation = useMutation({
     mutationFn: portalService.recalculateAllocation,
-    ...withSuccess('Da tinh lai allocation'),
+    ...withSuccess('Đã tính lại allocation'),
   });
 
   const upsertAllocationRule = useMutation({
     mutationFn: portalService.upsertAllocationRule,
-    ...withSuccess('Da luu quy tac allocation'),
+    ...withSuccess('Đã lưu quy tắc allocation'),
   });
 
   const exportChannelReviews = useMutation({
     mutationFn: portalService.exportChannelReviews,
-    ...withSuccess('Da xuat bao cao review'),
+    ...withSuccess('Đã xuất báo cáo review'),
   });
 
   const createReviewTemplate = useMutation({
     mutationFn: portalService.createReviewTemplate,
-    ...withSuccess('Da tao template review'),
+    ...withSuccess('Đã tạo template review'),
   });
 
   const simulateDynamicPricing = useMutation({
     mutationFn: portalService.simulateDynamicPricing,
-    ...withSuccess('Da chay simulation gia'),
+    ...withSuccess('Đã chạy simulation giá'),
   });
 
   const applyDynamicPricing = useMutation({
     mutationFn: portalService.applyDynamicPricing,
-    ...withSuccess('Da ap dung dynamic pricing'),
+    ...withSuccess('Đã áp dụng dynamic pricing'),
   });
 
   const exportChannelHistory = useMutation({
     mutationFn: portalService.exportChannelHistory,
-    ...withSuccess('Da xuat lich su dong bo'),
+    ...withSuccess('Đã xuất lịch sử đồng bộ'),
   });
 
   const resyncChannels = useMutation({
     mutationFn: portalService.resyncChannels,
-    ...withSuccess('Da khoi tao dong bo lai'),
+    ...withSuccess('Đã khởi tạo đồng bộ lại'),
   });
 
   const createRecurringExpense = useMutation({
     mutationFn: portalService.createRecurringExpense,
-    ...withSuccess('Da tao chi phi dinh ky'),
+    ...withSuccess('Đã tạo chi phí định kỳ'),
   });
 
   const createEInvoice = useMutation({
     mutationFn: portalService.createEInvoice,
-    ...withSuccess('Da tao hoa don dien tu'),
+    ...withSuccess('Đã tạo hóa đơn điện tử'),
   });
 
   const syncEInvoices = useMutation({
     mutationFn: portalService.syncEInvoices,
-    ...withSuccess('Da dong bo hoa don dien tu'),
+    ...withSuccess('Đã đồng bộ hóa đơn điện tử'),
   });
 
   const updateAccountProfile = useMutation({
     mutationFn: portalService.updateAccountProfile,
-    ...withSuccess('Da cap nhat ho so tai khoan'),
+    ...withSuccess('Đã cập nhật hồ sơ tài khoản'),
   });
 
   const updateAccountPassword = useMutation({
     mutationFn: portalService.updateAccountPassword,
-    ...withSuccess('Da cap nhat mat khau'),
+    ...withSuccess('Đã cập nhật mật khẩu'),
   });
 
   const logoutAllSessions = useMutation({
     mutationFn: portalService.logoutAllSessions,
-    ...withSuccess('Da dang xuat tat ca phien'),
+    ...withSuccess('Đã đăng xuất tất cả phiên'),
   });
 
   const trackHelpSearch = useMutation({
     mutationFn: portalService.trackHelpSearch,
-    ...withSuccess('Da ghi nhan tim kiem'),
+    ...withSuccess('Đã ghi nhận tìm kiếm'),
   });
 
   const trackGuideOpen = useMutation({
     mutationFn: portalService.trackGuideOpen,
-    ...withSuccess('Da mo huong dan nhanh'),
+    ...withSuccess('Đã mở hướng dẫn nhanh'),
   });
 
   const exportMonthlyCalendar = useMutation({
@@ -268,7 +268,7 @@ export const usePortalMutation = (propertyId?: string) => {
       year?: number;
       month?: number;
     }) => portalService.exportMonthlyCalendar(pid, year, month),
-    ...withSuccess('Da xuat du lieu lich thang'),
+    ...withSuccess('Đã xuất dữ liệu lịch tháng'),
   });
 
   return {

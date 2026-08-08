@@ -89,4 +89,8 @@ module.exports = {
 };
 EOF
 
+# Seed demo data before starting services (idempotent — skips if data exists)
+COPY --from=installer /app/apps/server/dist/seed-full-demo.js ./apps/server/dist/seed-full-demo.js
+RUN node apps/server/dist/seed-full-demo.js || echo "⚠️ Seed skipped or failed (non-fatal)"
+
 CMD ["pm2-runtime", "start", "ecosystem.config.cjs"]

@@ -17,6 +17,8 @@ export const MODULES = [
   { key: 'e_invoices', label: 'Hóa đơn điện tử', route: '/dashboard/e-invoices' },
   { key: 'users', label: 'Nhân viên', route: '/dashboard/settings/users' },
   { key: 'permissions', label: 'Phân quyền', route: '/dashboard/settings/permissions' },
+  { key: 'permission_management', label: 'Quản lý quyền', route: '/dashboard/settings/permission-management' },
+  { key: 'audit_logs', label: 'Nhật ký', route: '/dashboard/audit-logs' },
 ] as const;
 
 export type ModuleKey = typeof MODULES[number]['key'];
@@ -31,8 +33,8 @@ export const CONFIGURABLE_ROLES = [
 ] as const;
 
 export const DEFAULT_ROLE_MODULES: Record<string, string[]> = {
-  hotel_manager: MODULES.map((m) => m.key),
-  front_desk: ['calendar', 'bookings', 'customers', 'services', 'reports'],
+  hotel_manager: MODULES.filter((m) => m.key !== 'permission_management').map((m) => m.key),
+  front_desk: ['calendar', 'bookings', 'customers', 'services', 'reports', 'invoices'],
   housekeeping: ['calendar', 'tasks'],
   maintenance: ['tasks'],
   laundry: ['tasks', 'laundry'],
