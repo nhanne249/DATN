@@ -4,6 +4,7 @@ import {
   ConflictException,
   ForbiddenException,
   BadRequestException,
+  Logger,
 } from '@nestjs/common';
 import { UserService } from '../user/user.service';
 import { PropertyService } from '../property/property.service';
@@ -22,13 +23,15 @@ import * as QRCode from 'qrcode';
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly users: UserService,
     private readonly properties: PropertyService,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
     private readonly permissionService: PermissionService,
-  ) {}
+  ) { }
 
   async register(dto: RegisterDto) {
     // Check slug uniqueness
@@ -119,6 +122,13 @@ export class AuthService {
       if (dto.hotelSlug) {
         property = await this.properties.findBySlug(dto.hotelSlug);
       }
+    }
+
+    // Auto-assign propertyId to admin if they logged in with a valid slug
+    if (user && user.role === ROLE.ADMIN && property && !user.propertyId) {
+      user.propertyId = property.id;
+      await this.users.repo.update(user.id, { propertyId: property.id });
+      this.logger.log(`Auto-assigned property ${property.id} to admin user`);
     }
 
     if (!user) {

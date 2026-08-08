@@ -43,23 +43,27 @@ export class SeedService implements OnApplicationBootstrap {
     constructor(private readonly dataSource: DataSource) { }
 
     async onApplicationBootstrap() {
-        this.logger.log('🌱 SeedService: onApplicationBootstrap called');
+        this.logger.log('🌱 [SEED] onApplicationBootstrap triggered');
         const skipSeed = process.env.SEED_SKIP === 'true';
         if (skipSeed) {
-            this.logger.log('Seed skipped (SEED_SKIP=true)');
+            this.logger.log('[SEED] Skipped (SEED_SKIP=true)');
             return;
         }
 
         try {
+            this.logger.log('[SEED] Calling seed()...');
             await this.seed();
+            this.logger.log('[SEED] seed() completed successfully');
         } catch (err) {
-            this.logger.error('Seed failed (non-fatal):', err);
+            this.logger.error('[SEED] seed() FAILED:', err);
         }
     }
 
     private async seed() {
+        this.logger.log('[SEED] Starting seed process...');
         const propertyRepo = this.dataSource.getRepository(Property);
         const userRepo = this.dataSource.getRepository(User);
+        this.logger.log('[SEED] Repositories initialized');
         const roomTypeRepo = this.dataSource.getRepository(RoomType);
         const roomRepo = this.dataSource.getRepository(Room);
         const serviceRepo = this.dataSource.getRepository(Service);
@@ -103,13 +107,15 @@ export class SeedService implements OnApplicationBootstrap {
 
         // ── Admin user ──
         const adminHash = await bcrypt.hash('Admin123@', 10);
-        await userRepo.save(userRepo.create({
+        const adminUser = await userRepo.save(userRepo.create({
             username: 'admin',
             phone: '+84999999999',
             name: 'Super Admin',
             password: adminHash,
             role: ROLE.ADMIN,
+            propertyId: pid,
         }));
+        this.logger.log(`  ✓ Admin user assigned to property`);
 
         // ── Manager user ──
         const managerHash = await bcrypt.hash('Manager123@', 10);
