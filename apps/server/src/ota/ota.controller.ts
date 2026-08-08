@@ -33,7 +33,7 @@ import { AuditLog } from '../audit-log/decorators/audit-log.decorator';
 @ApiTags('OTA')
 @Controller('ota')
 export class OtaController {
-  constructor(private readonly otaService: OtaService) {}
+  constructor(private readonly otaService: OtaService) { }
 
   @Get('channels')
   @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)

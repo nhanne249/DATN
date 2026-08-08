@@ -10,7 +10,7 @@ import * as bcrypt from 'bcrypt';
 export class AppService implements OnApplicationBootstrap {
   private readonly logger = new Logger(AppService.name);
 
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(private readonly dataSource: DataSource) { }
 
   async onApplicationBootstrap() {
     this.logger.log('Checking system admin account...');
