@@ -41,18 +41,19 @@ export class AuthService {
       if (existingPhone) throw new ConflictException('Số điện thoại đã được đăng ký');
     }
 
-    // Create property with slug
+    // Create property with status=pending (requires admin approval)
     const property = await this.properties.create({
       name: dto.hotelName,
       slug: dto.hotelSlug,
       currency: 'VND',
       timezone: 'Asia/Ho_Chi_Minh',
+      status: 'pending',
     });
 
     // Seed default custom roles for the property and get Manager role ID
     const managerRoleId = await this.permissionService.seedDefaultRolesForProperty(property.id);
 
-    // Create the first internal user for this property (property owner / manager)
+    // Create the first internal user for this property — locked until admin approves
     const created = await this.users.create(
       {
         username: dto.username,
@@ -61,26 +62,23 @@ export class AuthService {
         password: dto.password,
         propertyId: property.id,
         customRoleId: managerRoleId,
+        isLocked: true,
       },
       ROLE.INTERNAL_USER,
     );
 
-    const tokens = await this.generateTokens(
-      created.id,
-      created.role,
-      created.propertyId ?? undefined,
-      created.name,
-    );
-    const refreshHash = await bcrypt.hash(tokens.refreshToken, 10);
-    await this.users.setHashedRefreshToken(created.id, refreshHash);
-
-    await this.users.logAction(created.id, 'REGISTER_SUCCESS', undefined, {
+    await this.users.logAction(created.id, 'REGISTER_PENDING_APPROVAL', undefined, {
       hotelSlug: dto.hotelSlug,
       username: dto.username,
     });
 
-    const safe = this.stripSensitive(created);
-    return { user: { ...safe, propertyName: property.name, propertySlug: property.slug }, ...tokens };
+    // Do NOT issue tokens — user must wait for admin approval
+    return {
+      waitingApproval: true,
+      message: 'Đăng ký thành công! Tài khoản của bạn đang chờ quản trị viên phê duyệt. Chúng tôi sẽ thông báo khi tài khoản được kích hoạt.',
+      hotelName: property.name,
+      hotelSlug: property.slug,
+    };
   }
 
   async login(dto: LoginDto, ipAddress?: string) {
@@ -101,6 +99,17 @@ export class AuthService {
           reason: 'Property not found',
         });
         throw new UnauthorizedException('Invalid credentials');
+      }
+
+      // Block login if property is not yet approved
+      if (property.status === 'pending') {
+        throw new ForbiddenException('Tài khoản đang chờ quản trị viên phê duyệt. Vui lòng kiên nhẫn chờ đợi.');
+      }
+      if (property.status === 'suspended') {
+        throw new ForbiddenException('Tài khoản khách sạn này đã bị đình chỉ. Vui lòng liên hệ hỗ trợ.');
+      }
+      if (property.status === 'rejected') {
+        throw new ForbiddenException('Yêu cầu đăng ký đã bị từ chối. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.');
       }
 
       // Find user by username within this property

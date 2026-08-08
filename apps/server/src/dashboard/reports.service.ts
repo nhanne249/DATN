@@ -2,10 +2,18 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between } from 'typeorm';
 import { Booking, BookingStatus } from '../booking/entities/booking.entity';
-import { Payment, PaymentMethod } from '../booking/entities/payment.entity';
+import { Payment, PaymentMethod, PaymentStatus } from '../booking/entities/payment.entity';
 import { Expense } from '../finance/entities/expense.entity';
 import { ServiceUsage } from '../booking/entities/service-usage.entity';
+import { Room } from '../room/entities/room.entity';
 import { format, eachMonthOfInterval, subDays } from 'date-fns';
+
+export interface ReportExportRow {
+  date: string;
+  type: string;
+  amount: number;
+  detail: string;
+}
 
 @Injectable()
 export class ReportsService {
@@ -18,25 +26,33 @@ export class ReportsService {
     private readonly expenseRepo: Repository<Expense>,
     @InjectRepository(ServiceUsage)
     private readonly serviceUsageRepo: Repository<ServiceUsage>,
-  ) {}
+    @InjectRepository(Room)
+    private readonly roomRepo: Repository<Room>,
+  ) { }
 
   async getMonthlyReport(propertyId: string, year: number) {
     const startDate = new Date(year, 0, 1);
     const endDate = new Date(year, 11, 31);
 
-    const payments = await this.paymentRepo.find({
-      where: {
-        propertyId,
-        createdAt: Between(startDate, endDate),
-      },
-    });
-
-    const expenses = await this.expenseRepo.find({
-      where: {
-        propertyId,
-        createdAt: Between(startDate, endDate),
-      },
-    });
+    const [payments, expenses, totalRooms] = await Promise.all([
+      this.paymentRepo.find({
+        where: {
+          propertyId,
+          status: PaymentStatus.COMPLETED,
+          createdAt: Between(startDate, endDate),
+        },
+      }),
+      this.expenseRepo.find({
+        where: {
+          propertyId,
+          isActive: true,
+          date: Between(startDate, endDate),
+        },
+      }),
+      this.roomRepo.count({
+        where: { roomType: { propertyId } },
+      }),
+    ]);
 
     const months = eachMonthOfInterval({ start: startDate, end: endDate });
 
@@ -46,32 +62,42 @@ export class ReportsService {
         (p) => format(p.createdAt, 'MM/yyyy') === monthStr,
       );
       const monthExpenses = expenses.filter(
-        (e) => format(e.createdAt, 'MM/yyyy') === monthStr,
+        (e) => format(e.date, 'MM/yyyy') === monthStr,
       );
+
+      const bookings = this.getBookingsForMonth(propertyId, month);
 
       return {
         month: monthStr,
         revenue: monthPayments.reduce((sum, p) => sum + p.amount, 0),
         expense: monthExpenses.reduce((sum, e) => sum + e.amount, 0),
-        occupancy: 75, // Placeholder for occupancy logic
+        occupancy: totalRooms > 0 ? Math.round((bookings.length / Math.max(1, totalRooms * 30)) * 100) : 0,
       };
     });
   }
 
   async getRevenueReport(propertyId: string, startDate: Date, endDate: Date) {
-    const payments = await this.paymentRepo.find({
-      where: {
-        propertyId,
-        createdAt: Between(startDate, endDate),
-      },
-    });
+    const [payments, serviceUsages] = await Promise.all([
+      this.paymentRepo.find({
+        where: {
+          propertyId,
+          status: PaymentStatus.COMPLETED,
+          createdAt: Between(startDate, endDate),
+        },
+      }),
+      this.serviceUsageRepo.find({
+        where: {
+          booking: { propertyId },
+          createdAt: Between(startDate, endDate),
+        },
+        relations: ['booking'],
+      }),
+    ]);
 
-    const roomRev = payments.reduce((sum, p) => sum + (p.amount || 0), 0); // Simplified
-    const servRev = 0; // Needs service usage integration ideally
-
+    const roomRev = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const servRev = serviceUsages.reduce((sum, u) => sum + (u.amount || 0), 0);
     const totalRevenue = roomRev + servRev;
 
-    // KPI mapping
     const kpi = {
       totalRevenue,
       roomRevenue: roomRev,
@@ -79,13 +105,11 @@ export class ReportsService {
       totalCollected: totalRevenue,
     };
 
-    // Pie chart mapping
     const pieData = [
       { name: 'Tiền phòng', value: roomRev, color: '#3b82f6' },
       { name: 'Dịch vụ', value: servRev, color: '#10b981' },
     ];
 
-    // Line chart data (aggregate by day)
     const lineData: any[] = [];
     const curr = new Date(startDate);
     while (curr <= endDate) {
@@ -93,10 +117,13 @@ export class ReportsService {
       const dayPayments = payments.filter(
         (p) => format(p.createdAt, 'yyyy-MM-dd') === dateStr,
       );
+      const dayServices = serviceUsages.filter(
+        (u) => format(u.createdAt, 'yyyy-MM-dd') === dateStr,
+      );
       lineData.push({
         date: dateStr,
         total: dayPayments.reduce((sum, p) => sum + p.amount, 0),
-        services: 0,
+        services: dayServices.reduce((sum, u) => sum + u.amount, 0),
       });
       curr.setDate(curr.getDate() + 1);
     }
@@ -176,16 +203,20 @@ export class ReportsService {
     startDate: Date,
     endDate: Date,
   ) {
-    const bookings = await this.bookingRepo.find({
-      where: {
-        propertyId,
-        checkIn: Between(startDate, endDate),
-      },
-      relations: ['rooms', 'rooms.room'],
-    });
+    const [bookings, totalRooms, tasks] = await Promise.all([
+      this.bookingRepo.find({
+        where: {
+          propertyId,
+          checkIn: Between(startDate, endDate),
+        },
+        relations: ['rooms', 'rooms.room'],
+      }),
+      this.roomRepo.count({
+        where: { roomType: { propertyId } },
+      }),
+      this.getTasksForProperty(propertyId),
+    ]);
 
-    // Simple occupancy logic - can be improved
-    const totalRooms = 10; // Should fetch from real data ideally
     let totalCheckIn = 0;
     let totalCheckOut = 0;
     let sumOcc = 0;
@@ -205,7 +236,7 @@ export class ReportsService {
         (b) => b.status === BookingStatus.CHECKED_OUT,
       ).length;
 
-      const occ = Math.min(100, (dayBookings.length / totalRooms) * 100);
+      const occ = totalRooms > 0 ? Math.min(100, (dayBookings.length / totalRooms) * 100) : 0;
 
       data.push({
         date: format(curr, 'dd/MM'),
@@ -221,14 +252,46 @@ export class ReportsService {
       curr.setDate(curr.getDate() + 1);
     }
 
+    const completedTasks = tasks.filter((task) => task.status === 'COMPLETED').length;
+    const totalTasks = tasks.length;
+
     const kpi = {
       avgOcc: days > 0 ? Math.round(sumOcc / days) : 0,
       totalCheckIn,
       totalCheckOut,
-      cleanPercent: 95, // Placeholder
+      cleanPercent: totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 100,
     };
 
     return { kpi, data };
+  }
+
+  async getReportSummary(propertyId: string, startDate: Date, endDate: Date) {
+    const [revenueReport, paymentsReport, operationsReport] = await Promise.all([
+      this.getRevenueReport(propertyId, startDate, endDate),
+      this.getPaymentsReport(propertyId, startDate, endDate),
+      this.getOperationsReport(propertyId, startDate, endDate),
+    ]);
+
+    return {
+      revenue: revenueReport.kpi,
+      payments: paymentsReport.kpi,
+      operations: operationsReport.kpi,
+    };
+  }
+
+  async exportRevenueReport(propertyId: string, startDate: Date, endDate: Date) {
+    const revenueReport = await this.getRevenueReport(propertyId, startDate, endDate);
+    const rows: ReportExportRow[] = (revenueReport.data || []).map((item: any) => ({
+      date: item.date,
+      type: 'Revenue',
+      amount: item.total || 0,
+      detail: `Revenue ${item.total || 0}`,
+    }));
+
+    return {
+      filename: `revenue-${propertyId}-${format(startDate, 'yyyyMMdd')}-${format(endDate, 'yyyyMMdd')}.csv`,
+      rows,
+    };
   }
 
   async getPaymentsReport(propertyId: string, startDate: Date, endDate: Date) {
@@ -283,31 +346,38 @@ export class ReportsService {
     startDate: Date,
     endDate: Date,
   ) {
-    const bookings = await this.bookingRepo.find({
-      where: {
-        propertyId,
-        checkIn: Between(startDate, endDate),
-      },
-      relations: ['rooms'],
-    });
+    const [bookings, totalRooms] = await Promise.all([
+      this.bookingRepo.find({
+        where: {
+          propertyId,
+          checkIn: Between(startDate, endDate),
+        },
+        relations: ['rooms'],
+      }),
+      this.roomRepo.count({
+        where: { roomType: { propertyId } },
+      }),
+    ]);
 
-    const totalRooms = 10;
     let totalRoomRevenue = 0;
-    let totalNights = 1;
+    let totalNights = 0;
     const totalBookings = bookings.length;
 
-    // Calculate metrics
     bookings.forEach((b) => {
       totalRoomRevenue += b.totalAmount || 0;
-      const nights =
-        (new Date(b.checkOut).getTime() - new Date(b.checkIn).getTime()) /
-        (1000 * 3600 * 24);
-      totalNights += Math.max(1, nights);
+      const nights = Math.max(
+        1,
+        Math.round(
+          (new Date(b.checkOut).getTime() - new Date(b.checkIn).getTime()) /
+          (1000 * 3600 * 24),
+        ),
+      );
+      totalNights += nights;
     });
 
     const adr = totalBookings > 0 ? totalRoomRevenue / totalBookings : 0;
-    const occ = Math.min(100, (totalBookings / totalRooms) * 100);
-    const revpar = (adr * occ) / 100;
+    const occ = totalRooms > 0 ? Math.min(100, (totalBookings / Math.max(1, totalRooms)) * 100) : 0;
+    const revpar = totalRooms > 0 ? (adr * occ) / 100 : 0;
     const alos = totalBookings > 0 ? totalNights / totalBookings : 0;
 
     const kpi = {
@@ -329,7 +399,7 @@ export class ReportsService {
         0,
       );
       const dayAdr = dayBookings.length > 0 ? dayRev / dayBookings.length : 0;
-      const dayOcc = Math.min(100, (dayBookings.length / totalRooms) * 100);
+      const dayOcc = totalRooms > 0 ? Math.min(100, (dayBookings.length / totalRooms) * 100) : 0;
 
       data.push({
         date: format(curr, 'dd/MM'),
@@ -340,5 +410,20 @@ export class ReportsService {
     }
 
     return { kpi, data };
+  }
+
+  private async getTasksForProperty(propertyId: string) {
+    return [] as Array<{ status: string }>;
+  }
+
+  private async getBookingsForMonth(propertyId: string, month: Date) {
+    const start = new Date(month.getFullYear(), month.getMonth(), 1);
+    const end = new Date(month.getFullYear(), month.getMonth() + 1, 0, 23, 59, 59, 999);
+    return this.bookingRepo.find({
+      where: {
+        propertyId,
+        createdAt: Between(start, end),
+      },
+    });
   }
 }

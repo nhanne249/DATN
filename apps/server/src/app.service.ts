@@ -3,6 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
 import { User } from './user/entities/user.entity';
 import { ROLE } from './user/enum/role';
+import { KeepAliveSignal } from './keepalive/keepalive-signal.entity';
 import * as bcrypt from 'bcrypt';
 
 @Injectable()
@@ -39,15 +40,26 @@ export class AppService implements OnApplicationBootstrap {
     return 'Hello World!';
   }
 
-  // Chạy mỗi giờ một lần (tại phút 0 của mỗi giờ) để giữ kết nối database luôn hoạt động
-  @Cron(CronExpression.EVERY_HOUR)
+  // Chạy mỗi phút một lần để giữ kết nối database luôn hoạt động bằng cách toggle record trong bảng riêng.
+  @Cron(CronExpression.EVERY_MINUTE)
   async handleCronKeepDatabaseAlive() {
     try {
-      this.logger.log('Pinging database to keep it alive...');
-      await this.dataSource.query('SELECT 1');
-      this.logger.log('Database ping successful.');
+      await this.toggleKeepAliveSignal();
+      this.logger.debug('Keepalive signal toggled successfully.');
     } catch (error) {
-      this.logger.error('Failed to ping database', error);
+      this.logger.error('Failed to toggle keepalive signal', error);
     }
+  }
+
+  async toggleKeepAliveSignal() {
+    const repo = this.dataSource.getRepository(KeepAliveSignal);
+    const existing = await repo.findOneBy({ id: 1 });
+
+    if (!existing) {
+      await repo.save(repo.create({ id: 1, value: 1 }));
+      return;
+    }
+
+    await repo.delete({ id: 1 });
   }
 }

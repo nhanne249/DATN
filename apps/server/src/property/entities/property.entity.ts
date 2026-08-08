@@ -30,6 +30,10 @@ export class Property {
   @Column({ type: 'varchar', length: 100, nullable: true, unique: true })
   slug: string | null;
 
+  @ApiProperty({ example: 'active', description: 'Trạng thái duyệt: pending | active | suspended | rejected' })
+  @Column({ type: 'varchar', length: 20, default: 'active' })
+  status: 'pending' | 'active' | 'suspended' | 'rejected';
+
   @ApiProperty({ example: '0123456789', required: false })
   @Column({ nullable: true })
   phone?: string;

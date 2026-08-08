@@ -87,10 +87,8 @@ export class AuthController {
     @Body() dto: RegisterDto,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const { accessToken, refreshToken, ...rest } = await this.auth.register(dto);
-    this.setTokenCookie(res, accessToken);
-    this.setRefreshTokenCookie(res, refreshToken);
-    return rest;
+    const result = await this.auth.register(dto);
+    return result;
   }
 
   @Post('login')

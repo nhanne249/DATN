@@ -17,28 +17,140 @@ import {
 } from 'recharts';
 
 import { Skeleton } from '@/components/ui/skeleton';
-import { subDays, startOfMonth, endOfMonth, format } from 'date-fns';
+import { subDays, startOfMonth, endOfMonth, startOfQuarter, endOfQuarter, startOfYear, endOfYear, subMonths, subQuarters, subYears, format } from 'date-fns';
 import { useAuthStore } from '@/store/use-auth-store';
-import { useMonthlyReport, usePerformanceReport } from '@/features/bookings/hooks/use-reports';
+import { useMonthlyReport, useReportSummary } from '@/features/bookings/hooks/use-reports';
+import { reportService } from '@/features/bookings/services/report.service';
 
 export default function ReportsPage() {
     const { activePropertyId: propertyId } = useAuthStore();
     const [dateRange, setDateRange] = useState('this_month');
-    const currentYear = new Date().getFullYear().toString();
 
-    const { data: financialData, isLoading: isFinLoading } = useMonthlyReport(propertyId || '', currentYear);
-    const { data: performanceData, isLoading: isPerfLoading } = usePerformanceReport(propertyId || '', 
-        format(startOfMonth(new Date()), 'yyyy-MM-dd'), 
-        format(endOfMonth(new Date()), 'yyyy-MM-dd')
-    );
+    const getRangeForPeriod = (period: string) => {
+        const today = new Date();
 
-    const mockFinancialData = financialData?.data || [];
-    const mockOperationalData = performanceData?.data || [];
-    const finKpi = financialData?.yearData?.[new Date().getMonth()] || { totalRev: 0, nights: 0, occ: 0, gross: 0 };
-    const perfKpi = performanceData?.kpi || { adr: 0, revpar: 0, occ: 0, alos: 0 };
+        switch (period) {
+            case 'last_month': {
+                const start = startOfMonth(subMonths(today, 1));
+                const end = endOfMonth(subMonths(today, 1));
+                return { startDate: format(start, 'yyyy-MM-dd'), endDate: format(end, 'yyyy-MM-dd') };
+            }
+            case 'this_quarter': {
+                const start = startOfQuarter(today);
+                const end = endOfQuarter(today);
+                return { startDate: format(start, 'yyyy-MM-dd'), endDate: format(end, 'yyyy-MM-dd') };
+            }
+            case 'this_year': {
+                const start = startOfYear(today);
+                const end = endOfYear(today);
+                return { startDate: format(start, 'yyyy-MM-dd'), endDate: format(end, 'yyyy-MM-dd') };
+            }
+            default: {
+                const start = startOfMonth(today);
+                const end = endOfMonth(today);
+                return { startDate: format(start, 'yyyy-MM-dd'), endDate: format(end, 'yyyy-MM-dd') };
+            }
+        }
+    };
+
+    const getPreviousRangeForPeriod = (period: string) => {
+        const today = new Date();
+
+        switch (period) {
+            case 'last_month': {
+                const start = startOfMonth(subMonths(today, 2));
+                const end = endOfMonth(subMonths(today, 2));
+                return { startDate: format(start, 'yyyy-MM-dd'), endDate: format(end, 'yyyy-MM-dd') };
+            }
+            case 'this_quarter': {
+                const start = startOfQuarter(subQuarters(today, 1));
+                const end = endOfQuarter(subQuarters(today, 1));
+                return { startDate: format(start, 'yyyy-MM-dd'), endDate: format(end, 'yyyy-MM-dd') };
+            }
+            case 'this_year': {
+                const start = startOfYear(subYears(today, 1));
+                const end = endOfYear(subYears(today, 1));
+                return { startDate: format(start, 'yyyy-MM-dd'), endDate: format(end, 'yyyy-MM-dd') };
+            }
+            default: {
+                const start = startOfMonth(subMonths(today, 1));
+                const end = endOfMonth(subMonths(today, 1));
+                return { startDate: format(start, 'yyyy-MM-dd'), endDate: format(end, 'yyyy-MM-dd') };
+            }
+        }
+    };
+
+    const currentRange = getRangeForPeriod(dateRange);
+    const previousRange = getPreviousRangeForPeriod(dateRange);
+    const { data: summaryData, isLoading: isSummaryLoading } = useReportSummary(propertyId || '', currentRange.startDate, currentRange.endDate);
+    const { data: previousSummaryData } = useReportSummary(propertyId || '', previousRange.startDate, previousRange.endDate);
+    const { data: monthlyData, isLoading: isMonthlyLoading } = useMonthlyReport(propertyId || '', new Date().getFullYear().toString());
+
+    const summary = summaryData || {
+        revenue: { totalRevenue: 0, roomRevenue: 0, serviceRevenue: 0, totalCollected: 0 },
+        payments: { bank: 0, cash: 0, card: 0, debt: 0 },
+        operations: { avgOcc: 0, totalCheckIn: 0, totalCheckOut: 0, cleanPercent: 0 },
+    };
+
+    const monthlyReportData = Array.isArray(monthlyData) ? monthlyData : [];
+    const currentMonthEntry = monthlyReportData.find((item: any) => item.month === format(new Date(), 'MM/yyyy')) || monthlyReportData[monthlyReportData.length - 1] || {};
+
+    const mockFinancialData = monthlyReportData.map((item: any) => ({
+        date: item.month,
+        totalRev: Math.round((item.revenue || 0) / 1000000),
+        gross: Math.round(((item.revenue || 0) - (item.expense || 0)) / 1000000),
+    }));
+    const mockOperationalData = monthlyReportData.map((item: any) => ({
+        date: item.month,
+        occ: item.occupancy || 0,
+        adr: Math.round((item.revenue || 0) / Math.max(1, item.occupancy ? Math.round(item.occupancy / 100 * 30) : 30)),
+        revpar: Math.round((item.revenue || 0) / Math.max(1, 30)),
+    }));
+    const finKpi = {
+        totalRev: currentMonthEntry.revenue || summary.revenue.totalRevenue,
+        roomRev: summary.revenue.roomRevenue,
+        servRev: summary.revenue.serviceRevenue,
+        nights: currentMonthEntry.occupancy ? Math.round((currentMonthEntry.occupancy / 100) * 30) : summary.operations.totalCheckIn,
+        gross: (currentMonthEntry.revenue || summary.revenue.totalRevenue) - (currentMonthEntry.expense || 0),
+    };
+    const perfKpi = {
+        adr: Math.round(summary.revenue.roomRevenue / Math.max(1, summary.operations.totalCheckIn || 1)),
+        revpar: Math.round(summary.revenue.totalRevenue / Math.max(1, summary.operations.totalCheckIn || 1)),
+        occ: summary.operations.avgOcc,
+        alos: summary.operations.totalCheckIn > 0 ? Math.round(summary.operations.totalCheckIn / Math.max(1, summary.operations.totalCheckOut || 1)) : 0,
+    };
+
+    const previousSummary = previousSummaryData || {
+        revenue: { totalRevenue: 0, roomRevenue: 0, serviceRevenue: 0, totalCollected: 0 },
+        payments: { bank: 0, cash: 0, card: 0, debt: 0 },
+        operations: { avgOcc: 0, totalCheckIn: 0, totalCheckOut: 0, cleanPercent: 0 },
+    };
 
     const formatVND = (value: number) => {
         return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(value);
+    };
+
+    const getDeltaLabel = (current: number, previous: number) => {
+        if (!previous) return 'Chưa có dữ liệu so sánh';
+        const delta = ((current - previous) / previous) * 100;
+        return `${delta >= 0 ? 'Tăng' : 'Giảm'} ${Math.abs(Math.round(delta))}% so với kỳ trước`;
+    };
+
+    const handleExport = async () => {
+        if (!propertyId) return;
+
+        try {
+            const response = await reportService.exportRevenueReport(propertyId, currentRange.startDate, currentRange.endDate);
+            const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8;' });
+            const url = window.URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'revenue-report.csv';
+            link.click();
+            window.URL.revokeObjectURL(url);
+        } catch (error) {
+            console.error('Failed to export revenue report', error);
+        }
     };
 
     const CustomTooltip = ({ active, payload, label }: any) => {
@@ -74,6 +186,9 @@ export default function ReportsPage() {
                     <p className="text-muted-foreground mt-2 text-sm">
                         Phân tích thông minh các chỉ số tài chính và hoạt động kinh doanh (Business Intelligence).
                     </p>
+                    <p className="text-xs text-gray-500 mt-1">
+                        {getDeltaLabel(summary.revenue.totalRevenue, previousSummary.revenue.totalRevenue)}
+                    </p>
                 </div>
                 <div className="flex items-center gap-3">
                     <Select value={dateRange} onValueChange={setDateRange}>
@@ -88,7 +203,7 @@ export default function ReportsPage() {
                             <SelectItem value="this_year">Năm nay</SelectItem>
                         </SelectContent>
                     </Select>
-                    <Button className="bg-blue-600 hover:bg-blue-700 text-white">
+                    <Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={handleExport}>
                         <Download className="mr-2 h-4 w-4" />
                         Xuất báo cáo
                     </Button>

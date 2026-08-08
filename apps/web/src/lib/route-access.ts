@@ -1,5 +1,5 @@
 import { getModuleKeyForPath, MODULES } from './modules';
-import { UserRole } from '@/store/use-auth-store';
+import { UserRole, useAuthStore } from '@/store/use-auth-store';
 
 const FULL_ACCESS_ROLES: UserRole[] = ['admin'];
 
@@ -13,6 +13,7 @@ export const canAccessPath = (
   role: UserRole | undefined,
   pathname: string,
   allowedModules: string[] | null = null,
+  permissionsMap: Record<string, string[]> | null = null,
 ): boolean => {
   if (!role) return false;
   if (FULL_ACCESS_ROLES.includes(role)) return true;
@@ -43,6 +44,10 @@ export const canAccessPath = (
 
   const moduleKey = getModuleKeyForPath(pathname);
   if (!moduleKey) return false;
+
+  const directPagePermission = permissionsMap?.[`page.${moduleKey}`]?.includes('view');
+  if (directPagePermission) return true;
+
   return allowedModules.includes(moduleKey);
 };
 

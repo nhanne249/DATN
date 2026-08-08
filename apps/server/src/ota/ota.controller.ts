@@ -16,7 +16,9 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { PropertyAccessGuard } from '../auth/guards/property-access.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
+import { RequirePermission } from '../auth/decorators/require-permission.decorator';
 import { MANAGEMENT_ROLES, STAFF_ROLES } from '../auth/constants/role-groups.constant';
+import { PermissionGuard } from '../auth/guards/permission.guard';
 import { OtaService } from './ota.service';
 import {
   CreateOtaChannelDto,
@@ -34,7 +36,8 @@ export class OtaController {
   constructor(private readonly otaService: OtaService) {}
 
   @Get('channels')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'view')
   @Roles(...STAFF_ROLES)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get all OTA channels for a property' })
@@ -43,7 +46,8 @@ export class OtaController {
   }
 
   @Get('channels/:id')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'view')
   @Roles(...STAFF_ROLES)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get OTA channel details' })
@@ -52,7 +56,8 @@ export class OtaController {
   }
 
   @Post('channels')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'create')
   @Roles(...MANAGEMENT_ROLES)
   @ApiBearerAuth()
   @AuditLog('CREATE_OTA_CHANNEL')
@@ -62,7 +67,8 @@ export class OtaController {
   }
 
   @Put('channels/:id')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'update')
   @Roles(...MANAGEMENT_ROLES)
   @ApiBearerAuth()
   @AuditLog('UPDATE_OTA_CHANNEL')
@@ -72,7 +78,8 @@ export class OtaController {
   }
 
   @Delete('channels/:id')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'delete')
   @Roles(...MANAGEMENT_ROLES)
   @ApiBearerAuth()
   @AuditLog('DELETE_OTA_CHANNEL')
@@ -82,7 +89,8 @@ export class OtaController {
   }
 
   @Post('channels/:id/refresh')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'manage')
   @Roles(...MANAGEMENT_ROLES)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Manual refresh / mark last sync time' })
@@ -91,7 +99,8 @@ export class OtaController {
   }
 
   @Post('channels/:id/push-ari')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'manage')
   @Roles(...MANAGEMENT_ROLES)
   @ApiBearerAuth()
   @AuditLog('PUSH_ARI')
@@ -105,7 +114,8 @@ export class OtaController {
   }
 
   @Post('channels/:id/pull-reservations')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'manage')
   @Roles(...MANAGEMENT_ROLES)
   @ApiBearerAuth()
   @AuditLog('PULL_RESERVATIONS')
@@ -115,7 +125,8 @@ export class OtaController {
   }
 
   @Post('mappings')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'create')
   @Roles(...MANAGEMENT_ROLES)
   @ApiBearerAuth()
   @AuditLog('CREATE_OTA_MAPPING')
@@ -125,7 +136,8 @@ export class OtaController {
   }
 
   @Delete('mappings/:id')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'delete')
   @Roles(...MANAGEMENT_ROLES)
   @ApiBearerAuth()
   @AuditLog('DELETE_OTA_MAPPING')
@@ -135,7 +147,8 @@ export class OtaController {
   }
 
   @Get('channels/:id/logs')
-  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
+  @RequirePermission('entity.channel_manager', 'view')
   @Roles(...STAFF_ROLES)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get sync logs for a channel' })

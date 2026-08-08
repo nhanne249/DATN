@@ -73,7 +73,9 @@ export const useAuthStore = create<AuthState>()(
         const user = state.user;
         if (!user) return false;
         if (user.role === 'admin') return true;
-        return state.permissionsMap?.[resource]?.includes(action) ?? false;
+        if (!resource) return false;
+        const actions = state.permissionsMap?.[resource];
+        return Array.isArray(actions) ? actions.includes(action) : false;
       },
       logout: () =>
         set({

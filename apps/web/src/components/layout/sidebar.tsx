@@ -27,6 +27,7 @@ import {
     Wine,
     WashingMachine,
     Package,
+    Shield,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -194,13 +195,25 @@ interface SidebarProps {
 export function Sidebar({ collapsed, onToggle }: SidebarProps) {
     const pathname = usePathname();
     const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
-    const { user, allowedModules } = useAuthStore();
+    const { user, allowedModules, permissionsMap } = useAuthStore();
+    const isAdmin = user?.role === 'admin';
+
+    const adminMenuItems: MenuItem[] = React.useMemo(() => [
+        {
+            label: 'Quản lý hệ thống',
+            icon: Shield,
+            children: [
+                { label: 'Khách sạn & Duyệt', href: '/dashboard/admin/properties' },
+                { label: 'Người dùng', href: '/dashboard/admin/users' },
+            ],
+        },
+    ], []);
 
     const visibleMenuItems = React.useMemo(() => {
         return menuItems
             .map((item) => {
                 if (item.href) {
-                    return canAccessPath(user?.role, item.href, allowedModules) ? item : null;
+                    return canAccessPath(user?.role, item.href, allowedModules, permissionsMap) ? item : null;
                 }
 
                 if (!item.children?.length) {
@@ -208,7 +221,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                 }
 
                 const children = item.children.filter((child) =>
-                    canAccessPath(user?.role, child.href, allowedModules)
+                    canAccessPath(user?.role, child.href, allowedModules, permissionsMap)
                 );
                 if (!children.length) {
                     return null;
@@ -368,6 +381,107 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                         );
                     })}
                 </nav>
+
+                {/* Admin section — only for super admin */}
+                {isAdmin && (
+                    <>
+                        <div className="my-3 border-t border-gray-200" />
+                        {!collapsed && (
+                            <p className="px-3 mb-1 text-[10px] font-semibold uppercase tracking-widest text-gray-400">
+                                Quản trị hệ thống
+                            </p>
+                        )}
+                        <nav className="flex flex-col gap-1">
+                            {adminMenuItems.map((item) => {
+                                const Icon = item.icon;
+                                const hasChildren = !!item.children;
+                                const active = hasChildren
+                                    ? item.children?.some((c) => pathname.startsWith(c.href))
+                                    : pathname.startsWith(item.href ?? '');
+                                const expanded = expandedGroups.includes(item.label) || (hasChildren && active);
+
+                                if (collapsed) {
+                                    return (
+                                        <Tooltip key={item.label} delayDuration={0}>
+                                            <TooltipTrigger asChild>
+                                                <button
+                                                    className={cn(
+                                                        'flex h-10 w-10 items-center justify-center rounded-lg mx-auto transition-colors',
+                                                        active
+                                                            ? 'bg-violet-600/20 text-violet-400'
+                                                            : 'text-gray-500 hover:bg-violet-50 hover:text-violet-600'
+                                                    )}
+                                                >
+                                                    <Icon size={20} />
+                                                </button>
+                                            </TooltipTrigger>
+                                            <TooltipContent side="right" className="bg-gray-800 text-white border-gray-700">
+                                                {item.label}
+                                            </TooltipContent>
+                                        </Tooltip>
+                                    );
+                                }
+
+                                return (
+                                    <div key={item.label}>
+                                        {hasChildren ? (
+                                            <button
+                                                onClick={() => toggleGroup(item.label)}
+                                                className={cn(
+                                                    'flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
+                                                    active
+                                                        ? 'bg-violet-600/10 text-violet-500'
+                                                        : 'text-gray-500 hover:bg-violet-50/50 hover:text-violet-600'
+                                                )}
+                                            >
+                                                <Icon size={20} />
+                                                <span className="flex-1 text-left">{item.label}</span>
+                                                <ChevronDown
+                                                    size={16}
+                                                    className={cn(
+                                                        'transition-transform duration-200',
+                                                        expanded ? 'rotate-180' : ''
+                                                    )}
+                                                />
+                                            </button>
+                                        ) : (
+                                            <Link
+                                                href={item.href!}
+                                                className={cn(
+                                                    'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
+                                                    active
+                                                        ? 'bg-violet-600/10 text-violet-500'
+                                                        : 'text-gray-500 hover:bg-violet-50/50 hover:text-violet-600'
+                                                )}
+                                            >
+                                                <Icon size={20} />
+                                                <span>{item.label}</span>
+                                            </Link>
+                                        )}
+                                        {hasChildren && expanded && (
+                                            <div className="ml-5 mt-1 flex flex-col gap-0.5 border-l border-violet-100 pl-4">
+                                                {item.children!.map((child) => (
+                                                    <Link
+                                                        key={child.href}
+                                                        href={child.href}
+                                                        className={cn(
+                                                            'rounded-md px-3 py-2 text-sm transition-colors',
+                                                            pathname.startsWith(child.href)
+                                                                ? 'bg-violet-600/10 text-violet-500 font-medium'
+                                                                : 'text-gray-400 hover:bg-violet-50/30 hover:text-violet-500'
+                                                        )}
+                                                    >
+                                                        {child.label}
+                                                    </Link>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </nav>
+                    </>
+                )}
             </div>
 
             {/* Footer */}

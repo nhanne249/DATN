@@ -70,4 +70,9 @@ export class CreatePropertyDto {
   @IsString()
   @IsOptional()
   calendarDefaultView?: string;
+
+  @ApiProperty({ example: 'active', description: 'Trạng thái: pending | active | suspended | rejected', required: false })
+  @IsString()
+  @IsOptional()
+  status?: 'pending' | 'active' | 'suspended' | 'rejected';
 }

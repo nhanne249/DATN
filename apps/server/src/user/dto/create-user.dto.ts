@@ -38,5 +38,9 @@ export class CreateUserDto {
   @IsOptional()
   @IsUUID()
   customRoleId?: string;
+
+  @ApiPropertyOptional({ example: false, description: 'Lock the account on creation (pending approval)' })
+  @IsOptional()
+  isLocked?: boolean;
 }
 

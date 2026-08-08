@@ -185,20 +185,28 @@ export class UserController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get specific address' })
-  getAddress(@Request() req: RequestWithUser, @Param('id') addressId: string) {
-    return this.userService.getUserAddress(req.user.id, addressId);
+  async getAddress(@Request() req: RequestWithUser, @Param('id') addressId: string) {
+    const address = await this.userService.getUserAddress(req.user.id, addressId);
+    if (address.userId !== req.user.id) {
+      throw new ForbiddenException('You do not have access to this address');
+    }
+    return address;
   }
 
   @Patch('address/:id')
-  @AuditLog('UPDATE_USER_ADDRESS')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
+  @AuditLog('UPDATE_USER_ADDRESS')
   @ApiOperation({ summary: 'Update address' })
-  updateAddress(
+  async updateAddress(
     @Request() req: RequestWithUser,
     @Param('id') addressId: string,
     @Body() dto: UpdateUserAddressDto,
   ) {
+    const address = await this.userService.getUserAddress(req.user.id, addressId);
+    if (address.userId !== req.user.id) {
+      throw new ForbiddenException('You do not have access to this address');
+    }
     return this.userService.updateUserAddress(req.user.id, addressId, dto);
   }
 
@@ -207,7 +215,11 @@ export class UserController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Delete address' })
   @AuditLog('DELETE_USER_ADDRESS')
-  deleteAddress(@Request() req: RequestWithUser, @Param('id') addressId: string) {
+  async deleteAddress(@Request() req: RequestWithUser, @Param('id') addressId: string) {
+    const address = await this.userService.getUserAddress(req.user.id, addressId);
+    if (address.userId !== req.user.id) {
+      throw new ForbiddenException('You do not have access to this address');
+    }
     return this.userService.deleteUserAddress(req.user.id, addressId);
   }
 }

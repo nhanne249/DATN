@@ -51,6 +51,7 @@ export class UserService {
       role: assignedRole,
       propertyId: dto.propertyId ?? null,
       customRoleId: dto.customRoleId ?? null,
+      ...(dto.isLocked !== undefined ? { isLocked: dto.isLocked } : {}),
     });
     const saved = await this.repo.save(user);
     await this.addToPasswordHistory(saved.id, passwordHash);

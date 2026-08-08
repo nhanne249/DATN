@@ -9,6 +9,14 @@ export const useMonthlyReport = (propertyId: string, year: string) => {
   });
 };
 
+export const useReportSummary = (propertyId: string, startDate: string, endDate: string) => {
+  return useQuery({
+    queryKey: ['reports', 'summary', propertyId, startDate, endDate],
+    queryFn: () => reportService.getReportSummary(propertyId, startDate, endDate).then(res => res.data),
+    enabled: !!propertyId && !!startDate && !!endDate,
+  });
+};
+
 export const useRevenueReport = (propertyId: string, startDate: string, endDate: string) => {
   return useQuery({
     queryKey: ['reports', 'revenue', propertyId, startDate, endDate],

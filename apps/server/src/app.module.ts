@@ -29,6 +29,7 @@ import { WebsiteModule } from './website/website.module';
 import { MediaModule } from './media/media.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { PermissionModule } from './permission/permission.module';
+import { AdminModule } from './admin/admin.module';
 import { PropertyAccessGuard } from './auth/guards/property-access.guard';
 import * as fs from 'fs';
 import { tmpdir } from 'os';
@@ -94,6 +95,7 @@ const UPLOAD_ROOT =
     LaundryModule,
     InventoryModule,
     PermissionModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [AppService, PropertyAccessGuard],

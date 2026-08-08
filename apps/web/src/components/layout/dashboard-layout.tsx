@@ -20,7 +20,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const router = useRouter();
     const pathname = usePathname();
-    const { user, hasHydrated, allowedModules, setAllowedModules, setPermissionsMap } = useAuthStore();
+    const { user, hasHydrated, allowedModules, permissionsMap, setAllowedModules, setPermissionsMap } = useAuthStore();
     const fetchedRef = useRef(false);
 
     // Fetch allowed modules once on mount for non-full-access roles
@@ -57,7 +57,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
             return;
         }
 
-        if (!canAccessPath(user?.role, pathname, allowedModules)) {
+        if (!canAccessPath(user?.role, pathname, allowedModules, permissionsMap)) {
             router.replace(getDefaultPathForRole(user?.role, allowedModules));
         }
     }, [hasHydrated, pathname, user, router, allowedModules]);
