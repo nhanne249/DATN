@@ -169,10 +169,9 @@ export class SeedService implements OnApplicationBootstrap {
                 const statuses = [RoomStatus.AVAILABLE, RoomStatus.AVAILABLE, RoomStatus.AVAILABLE, RoomStatus.OCCUPIED, RoomStatus.CLEANING];
                 const saved = await roomRepo.save(roomRepo.create({
                     roomNumber: roomNum,
-                    roomType: rt,
+                    roomTypeId: rt.id,
                     floor: String(floor),
                     status: rnd(statuses),
-                    propertyId: pid,
                 }));
                 rooms.push(saved as any);
             }
