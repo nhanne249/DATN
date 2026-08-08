@@ -151,6 +151,7 @@ export class SeedService implements OnApplicationBootstrap {
             { name: 'Phòng Suite', code: 'SUT', kind: RoomTypeKind.ROOM },
             { name: 'Phòng Family', code: 'FAM', kind: RoomTypeKind.ROOM },
             { name: 'Phòng VIP', code: 'VIP', kind: RoomTypeKind.ROOM },
+        ];
 
         const roomTypes: RoomType[] = [];
         for (const rt of roomTypesData) {
@@ -167,13 +168,13 @@ export class SeedService implements OnApplicationBootstrap {
                 const rt = roomTypes[(i - 1) % roomTypes.length];
                 const statuses = [RoomStatus.AVAILABLE, RoomStatus.AVAILABLE, RoomStatus.AVAILABLE, RoomStatus.OCCUPIED, RoomStatus.CLEANING];
                 const saved = await roomRepo.save(roomRepo.create({
-                    number: roomNum,
+                    roomNumber: roomNum,
                     roomType: rt,
-                    floor,
+                    floor: String(floor),
                     status: rnd(statuses),
                     propertyId: pid,
                 }));
-                rooms.push(saved);
+                rooms.push(saved as any);
             }
         }
         this.logger.log(`  ✓ ${rooms.length} rooms`);
