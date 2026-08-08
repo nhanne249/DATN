@@ -204,7 +204,7 @@ export class SeedService implements OnApplicationBootstrap {
             await vehicleRentalRepo.delete({ propertyId: pid });
             await serviceUsageRepo.delete({ bookingId: In(existingBookingIds) });
             await paymentRepo.delete({ propertyId: pid });
-            await bookingRoomRepo.delete({});
+            // booking_rooms auto-deleted via onDelete: CASCADE on booking relation
             await bookingRepo.delete({ propertyId: pid });
         }
         let bookingCount = 0;
@@ -305,7 +305,7 @@ export class SeedService implements OnApplicationBootstrap {
         this.logger.log('✓ Minibar items');
 
         // ── Laundry Orders (delete & recreate) ──
-        await laundryItemRepo.delete({});
+        // items auto-deleted via onDelete: CASCADE on order relation
         await laundryRepo.delete({ propertyId: pid });
         for (let i = 0; i < 15; i++) {
             const room = rnd(rooms);
