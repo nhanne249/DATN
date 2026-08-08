@@ -40,7 +40,7 @@ export class AuthController {
   constructor(
     private readonly auth: AuthService,
     private readonly config: ConfigService,
-  ) {}
+  ) { }
 
   private parseDurationMs(str: string, defaultMs: number): number {
     if (str.endsWith('h')) return parseInt(str) * 60 * 60 * 1000;
