@@ -32,6 +32,7 @@ import { PermissionModule } from './permission/permission.module';
 import { AdminModule } from './admin/admin.module';
 import { PropertyAccessGuard } from './auth/guards/property-access.guard';
 import { KeepAliveSignal } from './keepalive/keepalive-signal.entity';
+import { SeedService } from './seed-startup.service';
 import * as fs from 'fs';
 import { tmpdir } from 'os';
 
@@ -106,6 +107,6 @@ export const resolveTypeOrmSslConfig = (config: ConfigService) => {
     AdminModule,
   ],
   controllers: [AppController],
-  providers: [AppService, PropertyAccessGuard],
+  providers: [AppService, SeedService, PropertyAccessGuard],
 })
 export class AppModule { }
