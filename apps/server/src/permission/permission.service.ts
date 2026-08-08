@@ -31,7 +31,7 @@ export class PermissionService implements OnModuleInit {
     private readonly authRolePermissionRepo: Repository<AuthRolePermission>,
     @InjectRepository(AuthUserRole)
     private readonly authUserRoleRepo: Repository<AuthUserRole>,
-  ) {}
+  ) { }
 
   // ── Seeding & Initialization ─────────────────────────────────────────────
 
@@ -44,9 +44,9 @@ export class PermissionService implements OnModuleInit {
 
   private async seedSystemRoles() {
     const rolesList = [
-      { code: ROLE.ADMIN,         name: 'Quản trị hệ thống' },
+      { code: ROLE.ADMIN, name: 'Quản trị hệ thống' },
       { code: ROLE.INTERNAL_USER, name: 'Nhân viên nội bộ' },
-      { code: ROLE.CUSTOMER,      name: 'Khách hàng' },
+      { code: ROLE.CUSTOMER, name: 'Khách hàng' },
     ];
 
     for (const r of rolesList) {
@@ -69,7 +69,7 @@ export class PermissionService implements OnModuleInit {
 
   private async seedDefaultActions() {
     const actionsList = [
-      { code: 'view',   name: 'Xem' },
+      { code: 'view', name: 'Xem' },
       { code: 'create', name: 'Thêm mới' },
       { code: 'update', name: 'Cập nhật' },
       { code: 'delete', name: 'Xóa' },
@@ -664,47 +664,47 @@ export class PermissionService implements OnModuleInit {
         name: 'Quản lý',
         description: 'Toàn quyền quản lý khách sạn',
         permissions: [
-          { resourceKey: 'page.dashboard',    actions: ['view'] },
-          { resourceKey: 'page.calendar',     actions: ['view'] },
-          { resourceKey: 'page.bookings',     actions: ['view'] },
-          { resourceKey: 'page.finance',      actions: ['view'] },
-          { resourceKey: 'page.reports',      actions: ['view'] },
-          { resourceKey: 'page.tasks',        actions: ['view'] },
-          { resourceKey: 'page.services',     actions: ['view'] },
-          { resourceKey: 'page.minibar',      actions: ['view'] },
-          { resourceKey: 'page.laundry',      actions: ['view'] },
-          { resourceKey: 'page.inventory',    actions: ['view'] },
-          { resourceKey: 'page.rooms',        actions: ['view'] },
-          { resourceKey: 'page.customers',    actions: ['view'] },
-          { resourceKey: 'page.users',        actions: ['view'] },
-          { resourceKey: 'page.permissions',  actions: ['view'] },
-          { resourceKey: 'entity.booking',    actions: ['view', 'create', 'update', 'delete', 'manage'] },
-          { resourceKey: 'entity.finance',    actions: ['view', 'create', 'update', 'delete', 'export'] },
-          { resourceKey: 'entity.report',     actions: ['view', 'export'] },
-          { resourceKey: 'entity.task',       actions: ['view', 'create', 'update', 'delete', 'manage'] },
-          { resourceKey: 'entity.service',    actions: ['view', 'create', 'update', 'delete'] },
-          { resourceKey: 'entity.room',       actions: ['view', 'create', 'update', 'delete', 'manage'] },
-          { resourceKey: 'entity.customer',   actions: ['view', 'create', 'update', 'delete', 'export'] },
-          { resourceKey: 'entity.user',       actions: ['view', 'create', 'update', 'delete', 'manage'] },
+          { resourceKey: 'page.dashboard', actions: ['view'] },
+          { resourceKey: 'page.calendar', actions: ['view'] },
+          { resourceKey: 'page.bookings', actions: ['view'] },
+          { resourceKey: 'page.finance', actions: ['view'] },
+          { resourceKey: 'page.reports', actions: ['view'] },
+          { resourceKey: 'page.tasks', actions: ['view'] },
+          { resourceKey: 'page.services', actions: ['view'] },
+          { resourceKey: 'page.minibar', actions: ['view'] },
+          { resourceKey: 'page.laundry', actions: ['view'] },
+          { resourceKey: 'page.inventory', actions: ['view'] },
+          { resourceKey: 'page.rooms', actions: ['view'] },
+          { resourceKey: 'page.customers', actions: ['view'] },
+          { resourceKey: 'page.users', actions: ['view'] },
+          { resourceKey: 'page.permissions', actions: ['view'] },
+          { resourceKey: 'entity.booking', actions: ['view', 'create', 'update', 'delete', 'manage'] },
+          { resourceKey: 'entity.finance', actions: ['view', 'create', 'update', 'delete', 'export'] },
+          { resourceKey: 'entity.report', actions: ['view', 'export'] },
+          { resourceKey: 'entity.task', actions: ['view', 'create', 'update', 'delete', 'manage'] },
+          { resourceKey: 'entity.service', actions: ['view', 'create', 'update', 'delete'] },
+          { resourceKey: 'entity.room', actions: ['view', 'create', 'update', 'delete', 'manage'] },
+          { resourceKey: 'entity.customer', actions: ['view', 'create', 'update', 'delete', 'export'] },
+          { resourceKey: 'entity.user', actions: ['view', 'create', 'update', 'delete', 'manage'] },
           { resourceKey: 'entity.permission', actions: ['view', 'create', 'update', 'delete', 'manage'] },
-          { resourceKey: 'entity.invoice',    actions: ['view', 'create', 'update', 'delete'] },
-          { resourceKey: 'entity.inventory',  actions: ['view', 'create', 'update', 'delete'] },
-          { resourceKey: 'entity.laundry',    actions: ['view', 'create', 'update', 'delete'] },
-          { resourceKey: 'entity.minibar',    actions: ['view', 'create', 'update', 'delete'] },
+          { resourceKey: 'entity.invoice', actions: ['view', 'create', 'update', 'delete'] },
+          { resourceKey: 'entity.inventory', actions: ['view', 'create', 'update', 'delete'] },
+          { resourceKey: 'entity.laundry', actions: ['view', 'create', 'update', 'delete'] },
+          { resourceKey: 'entity.minibar', actions: ['view', 'create', 'update', 'delete'] },
         ],
       },
       {
         name: 'Lễ tân',
         description: 'Quản lý đặt phòng, khách hàng, hóa đơn',
         permissions: [
-          { resourceKey: 'page.dashboard',  actions: ['view'] },
-          { resourceKey: 'page.calendar',   actions: ['view'] },
-          { resourceKey: 'page.bookings',   actions: ['view'] },
-          { resourceKey: 'page.customers',  actions: ['view'] },
-          { resourceKey: 'page.invoices',   actions: ['view'] },
-          { resourceKey: 'entity.booking',  actions: ['view', 'create', 'update'] },
+          { resourceKey: 'page.dashboard', actions: ['view'] },
+          { resourceKey: 'page.calendar', actions: ['view'] },
+          { resourceKey: 'page.bookings', actions: ['view'] },
+          { resourceKey: 'page.customers', actions: ['view'] },
+          { resourceKey: 'page.invoices', actions: ['view'] },
+          { resourceKey: 'entity.booking', actions: ['view', 'create', 'update'] },
           { resourceKey: 'entity.customer', actions: ['view', 'create', 'update'] },
-          { resourceKey: 'entity.invoice',  actions: ['view', 'create', 'update'] },
+          { resourceKey: 'entity.invoice', actions: ['view', 'create', 'update'] },
         ],
       },
       {
@@ -712,8 +712,8 @@ export class PermissionService implements OnModuleInit {
         description: 'Xem và cập nhật nhiệm vụ dọn phòng',
         permissions: [
           { resourceKey: 'page.dashboard', actions: ['view'] },
-          { resourceKey: 'page.tasks',     actions: ['view'] },
-          { resourceKey: 'entity.task',    actions: ['view', 'update'] },
+          { resourceKey: 'page.tasks', actions: ['view'] },
+          { resourceKey: 'entity.task', actions: ['view', 'update'] },
         ],
       },
       {
@@ -721,8 +721,8 @@ export class PermissionService implements OnModuleInit {
         description: 'Xem và cập nhật nhiệm vụ bảo trì',
         permissions: [
           { resourceKey: 'page.dashboard', actions: ['view'] },
-          { resourceKey: 'page.tasks',     actions: ['view'] },
-          { resourceKey: 'entity.task',    actions: ['view', 'update'] },
+          { resourceKey: 'page.tasks', actions: ['view'] },
+          { resourceKey: 'entity.task', actions: ['view', 'update'] },
         ],
       },
       {
@@ -730,7 +730,7 @@ export class PermissionService implements OnModuleInit {
         description: 'Quản lý dịch vụ giặt ủi',
         permissions: [
           { resourceKey: 'page.dashboard', actions: ['view'] },
-          { resourceKey: 'page.laundry',   actions: ['view'] },
+          { resourceKey: 'page.laundry', actions: ['view'] },
           { resourceKey: 'entity.laundry', actions: ['view', 'create', 'update'] },
         ],
       },
@@ -738,9 +738,9 @@ export class PermissionService implements OnModuleInit {
         name: 'Kho',
         description: 'Quản lý kho hàng vật tư',
         permissions: [
-          { resourceKey: 'page.dashboard',  actions: ['view'] },
-          { resourceKey: 'page.inventory',  actions: ['view'] },
-          { resourceKey: 'entity.inventory',actions: ['view', 'create', 'update'] },
+          { resourceKey: 'page.dashboard', actions: ['view'] },
+          { resourceKey: 'page.inventory', actions: ['view'] },
+          { resourceKey: 'entity.inventory', actions: ['view', 'create', 'update'] },
         ],
       },
     ];

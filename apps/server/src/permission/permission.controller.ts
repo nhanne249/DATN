@@ -92,7 +92,7 @@ class AssignCustomRoleDto {
 @ApiTags('Permissions')
 @Controller('permissions')
 export class PermissionController {
-  constructor(private readonly permissionService: PermissionService) {}
+  constructor(private readonly permissionService: PermissionService) { }
 
   // ── Resources ────────────────────────────────────────────────────────────
 
