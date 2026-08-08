@@ -594,7 +594,7 @@ if (websiteConfig) {
 }
 this.logger.log('  ✓ Website config');
 
-// ── Print Templates ──
+// ── Print Templates (upsert by type) ──
 const printRepo = this.dataSource.getRepository(PrintTemplate);
 const templates = [
     { name: 'Hóa đơn thanh toán', type: 'invoice', content: '<h1>HÓA ĐƠN</h1><p>Khách sạn Phương Nam</p>' },
@@ -602,7 +602,12 @@ const templates = [
     { name: 'Phiếu thu', type: 'receipt', content: '<h1>PHIẾU THU</h1>' },
 ];
 for (const t of templates) {
-    await printRepo.save(printRepo.create({ ...t, isActive: true, propertyId: pid }));
+    const existing = await printRepo.findOne({ where: { type: t.type, propertyId: pid } });
+    if (existing) {
+        await printRepo.save({ ...existing, name: t.name, content: t.content });
+    } else {
+        await printRepo.save(printRepo.create({ ...t, isActive: true, propertyId: pid }));
+    }
 }
 this.logger.log('  ✓ Print templates');
 this.logger.log('════════════════════════════════════════');
