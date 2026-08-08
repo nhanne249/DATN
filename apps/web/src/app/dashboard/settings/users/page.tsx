@@ -359,7 +359,7 @@ function Field({ label, error, children, className = '' }: { label: string; erro
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function SettingsUsersPage() {
-  const { user } = useAuthStore();
+  const { user, activePropertyId } = useAuthStore();
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [customRoles, setCustomRoles] = useState<CustomRole[]>([]);
   const [loading, setLoading] = useState(true);
@@ -369,14 +369,14 @@ export default function SettingsUsersPage() {
   const [lockingId, setLockingId] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([staffService.list(), permissionService.getCustomRoles()])
+    Promise.all([staffService.list(), permissionService.getCustomRoles(activePropertyId || undefined)])
       .then(([staffRes, rolesRes]) => {
         setStaff(staffRes.data);
         setCustomRoles(rolesRes.data);
       })
       .catch(() => toast.error('Không thể tải dữ liệu'))
       .finally(() => setLoading(false));
-  }, []);
+  }, [activePropertyId]);
 
   const handleCreated = (s: StaffMember) => setStaff((p) => [...p, s]);
 

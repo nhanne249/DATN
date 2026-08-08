@@ -59,8 +59,8 @@ export const useAuthStore = create<AuthState>()(
 
         set({
           user,
-          refreshToken: null, // clear any legacy stored token
-          ...(activePropertyId ? { activePropertyId } : {}),
+          refreshToken: null,
+          activePropertyId,
           ...(allowedModules === null ? { allowedModules: null } : {}),
         });
       },

@@ -40,8 +40,14 @@ export function Header() {
         adminService.getProperties('active').then((res) => {
             const list = (res.data || []).map((p: any) => ({ id: p.id, name: p.name }));
             setProperties(list);
-        }).catch(() => { });
-    }, [isAdmin, mounted]);
+            // Auto-select first property if none selected
+            if (list.length > 0 && !activePropertyId) {
+                setActivePropertyId(list[0].id);
+            }
+        }).catch((err) => {
+            console.error('Failed to load properties:', err);
+        });
+    }, [isAdmin, mounted, activePropertyId, setActivePropertyId]);
 
     const handleLogout = async () => {
         try {

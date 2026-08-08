@@ -7,6 +7,7 @@ import {
   Delete,
   Param,
   Body,
+  Query,
   Request,
   UseGuards,
   ForbiddenException,
@@ -225,8 +226,8 @@ export class PermissionController {
   @RequirePermission('entity.permission', 'view')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'List custom roles for current property' })
-  getCustomRoles(@Request() req: RequestWithUser) {
-    const propertyId = req.user.propertyId;
+  getCustomRoles(@Request() req: RequestWithUser, @Query('propertyId') queryPropertyId?: string) {
+    const propertyId = req.user.propertyId || queryPropertyId;
     if (!propertyId) throw new ForbiddenException('No property associated with this account');
     return this.permissionService.getCustomRoles(propertyId);
   }

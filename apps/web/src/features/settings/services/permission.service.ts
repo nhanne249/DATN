@@ -26,7 +26,7 @@ export const permissionService = {
   resetRoleModules: (role: string) => axiosInstance.delete<{ modules: string[] }>(`/permissions/${role}`),
 
   // Custom roles
-  getCustomRoles: () => axiosInstance.get<CustomRole[]>('/permissions/custom-roles'),
+  getCustomRoles: (propertyId?: string) => axiosInstance.get<CustomRole[]>('/permissions/custom-roles', { params: propertyId ? { propertyId } : {} }),
   createCustomRole: (data: { name: string; baseRole: string; modules: string[] }) =>
     axiosInstance.post<CustomRole>('/permissions/custom-roles', data),
   updateCustomRole: (id: string, data: { name?: string; baseRole?: string; modules?: string[] }) =>

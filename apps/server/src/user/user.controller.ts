@@ -30,7 +30,7 @@ import { RequestWithUser } from '../common/interfaces/request-with-user.interfac
 @ApiTags('Users')
 @Controller('users')
 export class UserController {
-  constructor(private readonly userService: UserService) {}
+  constructor(private readonly userService: UserService) { }
 
   // ── Admin-only user management ────────────────────────────────────────────
 
@@ -53,35 +53,6 @@ export class UserController {
     return this.userService.findAll();
   }
 
-  @Get(':id')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(ROLE.ADMIN)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Get user by ID — Admin only' })
-  findOne(@Param('id') id: string) {
-    return this.userService.findOne(id);
-  }
-
-  @Patch(':id')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(ROLE.ADMIN)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Update user — Admin only' })
-  @AuditLog('UPDATE_USER')
-  update(@Param('id') id: string, @Body() dto: UpdateUserDto) {
-    return this.userService.update(id, dto);
-  }
-
-  @Delete(':id')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(ROLE.ADMIN)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Delete user — Admin only' })
-  @AuditLog('DELETE_USER')
-  remove(@Param('id') id: string) {
-    return this.userService.remove(id);
-  }
-
   // ── Current user profile ──────────────────────────────────────────────────
 
   @Get('profile')
@@ -93,6 +64,7 @@ export class UserController {
   }
 
   // ── Internal user (staff) management scoped to property ──────────────────
+  // NOTE: 'internal' route MUST be declared before ':id' to avoid route conflict
 
   @Get('internal')
   @UseGuards(JwtAuthGuard, RolesGuard, PermissionGuard)
@@ -160,6 +132,37 @@ export class UserController {
     const propertyId = req.user.propertyId;
     if (!propertyId) throw new ForbiddenException('No property associated with this account');
     return this.userService.toggleInternalUserLock(id, propertyId);
+  }
+
+  // ── Admin-only user management (param routes AFTER static routes) ────────
+
+  @Get(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get user by ID — Admin only' })
+  findOne(@Param('id') id: string) {
+    return this.userService.findOne(id);
+  }
+
+  @Patch(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Update user — Admin only' })
+  @AuditLog('UPDATE_USER')
+  update(@Param('id') id: string, @Body() dto: UpdateUserDto) {
+    return this.userService.update(id, dto);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(ROLE.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Delete user — Admin only' })
+  @AuditLog('DELETE_USER')
+  remove(@Param('id') id: string) {
+    return this.userService.remove(id);
   }
 
   // ── Address management ────────────────────────────────────────────────────

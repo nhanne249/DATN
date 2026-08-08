@@ -104,12 +104,13 @@ export class PermissionService implements OnModuleInit {
           name: r.name,
           type: r.type,
           channel: 'ADMIN_WEB',
-          isLocked: false,
+          isLocked: true,
           isActive: true,
         });
       } else {
         resource.name = r.name;
         resource.type = r.type;
+        resource.isLocked = true;
       }
       await this.authResourceRepo.save(resource);
     }

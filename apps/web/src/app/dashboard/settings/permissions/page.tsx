@@ -34,6 +34,7 @@ import {
   CustomRole,
 } from '@/features/settings/services/permission.service';
 import { MODULES } from '@/lib/modules';
+import { useAuthStore } from '@/store/use-auth-store';
 import { toast } from 'sonner';
 import { RefreshCw, Shield, ShieldCheck, Plus, Pencil, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -147,6 +148,7 @@ function CustomRoleDialog({
 }
 
 export default function PermissionsPage() {
+  const { activePropertyId } = useAuthStore();
   const [customRoles, setCustomRoles] = useState<CustomRole[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -166,7 +168,7 @@ export default function PermissionsPage() {
   const fetchAll = useCallback(async () => {
     try {
       setLoading(true);
-      const customRes = await permissionService.getCustomRoles();
+      const customRes = await permissionService.getCustomRoles(activePropertyId || undefined);
       setCustomRoles(customRes.data);
       // Seed inline module state from fetched custom roles
       const initial: Record<string, string[]> = {};
