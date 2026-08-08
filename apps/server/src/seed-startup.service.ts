@@ -43,6 +43,7 @@ export class SeedService implements OnApplicationBootstrap {
     constructor(private readonly dataSource: DataSource) { }
 
     async onApplicationBootstrap() {
+        this.logger.log('🌱 SeedService: onApplicationBootstrap called');
         const skipSeed = process.env.SEED_SKIP === 'true';
         if (skipSeed) {
             this.logger.log('Seed skipped (SEED_SKIP=true)');

@@ -33,6 +33,34 @@ import { AdminModule } from './admin/admin.module';
 import { PropertyAccessGuard } from './auth/guards/property-access.guard';
 import { KeepAliveSignal } from './keepalive/keepalive-signal.entity';
 import { SeedService } from './seed-startup.service';
+import { Property } from './property/entities/property.entity';
+import { User } from './user/entities/user.entity';
+import { RoomType } from './room/entities/room-type.entity';
+import { Room } from './room/entities/room.entity';
+import { Service } from './booking/entities/service.entity';
+import { Guest } from './guest/entities/guest.entity';
+import { Booking } from './booking/entities/booking.entity';
+import { BookingRoom } from './booking/entities/booking-room.entity';
+import { Payment } from './booking/entities/payment.entity';
+import { ServiceUsage } from './booking/entities/service-usage.entity';
+import { Expense } from './finance/entities/expense.entity';
+import { Task } from './task/entities/task.entity';
+import { BookingSource } from './settings/entities/booking-source.entity';
+import { PaymentMethod as PaymentMethodEntity } from './settings/entities/payment-method.entity';
+import { BankAccount } from './settings/entities/bank-account.entity';
+import { Label } from './settings/entities/label.entity';
+import { Category } from './settings/entities/category.entity';
+import { OtaChannel } from './ota/entities/ota-channel.entity';
+import { OtaMapping } from './ota/entities/ota-mapping.entity';
+import { SyncLog } from './ota/entities/sync-log.entity';
+import { MinibarItem } from './minibar/entities/minibar-item.entity';
+import { LaundryOrder } from './laundry/entities/laundry-order.entity';
+import { LaundryOrderItem } from './laundry/entities/laundry-order-item.entity';
+import { InventoryItem } from './inventory/entities/inventory-item.entity';
+import { Vehicle } from './rental/entities/vehicle.entity';
+import { VehicleRental } from './rental/entities/vehicle-rental.entity';
+import { WebsiteConfig } from './website/entities/website-config.entity';
+import { PrintTemplate } from './settings/entities/print-template.entity';
 import * as fs from 'fs';
 import { tmpdir } from 'os';
 
@@ -65,7 +93,14 @@ export const resolveTypeOrmSslConfig = (config: ConfigService) => {
     }),
     ConfigModule.forRoot({ isGlobal: true }),
     CacheModule.register({ isGlobal: true, ttl: 60000, max: 500 }),
-    TypeOrmModule.forFeature([KeepAliveSignal]),
+    TypeOrmModule.forFeature([
+      KeepAliveSignal, Property, User, RoomType, Room, Service, Guest,
+      Booking, BookingRoom, Payment, ServiceUsage, Expense, Task,
+      BookingSource, PaymentMethodEntity, BankAccount, Label, Category,
+      OtaChannel, OtaMapping, SyncLog, MinibarItem,
+      LaundryOrder, LaundryOrderItem, InventoryItem,
+      Vehicle, VehicleRental, WebsiteConfig, PrintTemplate,
+    ]),
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
