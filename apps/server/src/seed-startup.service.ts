@@ -146,12 +146,11 @@ export class SeedService implements OnApplicationBootstrap {
 
         // ── Room Types ──
         const roomTypesData = [
-            { name: 'Phòng Standard', kind: RoomTypeKind.STANDARD, baseRate: 800000, capacity: 2 },
-            { name: 'Phòng Deluxe', kind: RoomTypeKind.DELUXE, baseRate: 1200000, capacity: 2 },
-            { name: 'Phòng Suite', kind: RoomTypeKind.SUITE, baseRate: 2000000, capacity: 3 },
-            { name: 'Phòng Family', kind: RoomTypeKind.FAMILY, baseRate: 1800000, capacity: 4 },
-            { name: 'Phòng VIP', kind: RoomTypeKind.VIP, baseRate: 3500000, capacity: 2 },
-        ];
+      { name: 'Phòng Standard', code: 'STD', kind: RoomTypeKind.ROOM },
+      { name: 'Phòng Deluxe', code: 'DLX', kind: RoomTypeKind.ROOM },
+      { name: 'Phòng Suite', code: 'SUT', kind: RoomTypeKind.ROOM },
+      { name: 'Phòng Family', code: 'FAM', kind: RoomTypeKind.ROOM },
+      { name: 'Phòng VIP', code: 'VIP', kind: RoomTypeKind.ROOM },
 
         const roomTypes: RoomType[] = [];
         for (const rt of roomTypesData) {
@@ -228,6 +227,10 @@ export class SeedService implements OnApplicationBootstrap {
         // ── Bookings (last 60 days) ──
         const now = new Date();
         let bookingCount = 0;
+        const roomTypeRates: Record<string, number> = {};
+        for (const rt of roomTypes) {
+            roomTypeRates[rt.id] = 800000 + Math.floor(Math.random() * 2700000);
+        }
 
         for (let dayOffset = -60; dayOffset <= 10; dayOffset++) {
             const checkIn = addDays(now, dayOffset);
@@ -235,14 +238,14 @@ export class SeedService implements OnApplicationBootstrap {
             const checkOut = addDays(checkIn, nights);
             const guest = rnd(guests);
             const room = rnd(rooms);
-            const rt = room.roomType;
-            const totalAmount = rt.baseRate * nights;
+            const rate = roomTypeRates[room.roomType?.id] || 1000000;
+            const totalAmount = rate * nights;
             const status = dayOffset < -1 ? BookingStatus.CHECKED_OUT
                 : dayOffset <= 0 ? BookingStatus.CHECKED_IN
                     : BookingStatus.CONFIRMED;
 
             const booking = await bookingRepo.save(bookingRepo.create({
-                code: 'BK' + Date.now().toString().slice(-6) + Math.random().toString(36).slice(2, 5).toUpperCase(),
+                bookingCode: 'BK' + Date.now().toString().slice(-6) + Math.random().toString(36).slice(2, 5).toUpperCase(),
                 guestId: guest.id,
                 propertyId: pid,
                 checkIn,
@@ -250,15 +253,12 @@ export class SeedService implements OnApplicationBootstrap {
                 totalAmount,
                 status,
                 source: rnd(['Walk-in', 'Điện thoại', 'Website', 'Booking.com', 'Agoda']),
-                notes: rnd([null, 'Yêu cầu phòng tầng cao', 'Khách VIP', null]),
             }));
 
             await bookingRoomRepo.save(bookingRoomRepo.create({
                 bookingId: booking.id,
                 roomId: room.id,
-                roomTypeId: rt.id,
-                rate: rt.baseRate,
-                nights,
+                priceAtBooking: rate,
             }));
 
             if (status === BookingStatus.CHECKED_OUT) {
@@ -276,12 +276,13 @@ export class SeedService implements OnApplicationBootstrap {
                 const numServices = 1 + Math.floor(Math.random() * 3);
                 for (let s = 0; s < numServices; s++) {
                     const svc = rnd(services);
+                    const qty = 1 + Math.floor(Math.random() * 3);
                     await serviceUsageRepo.save(serviceUsageRepo.create({
                         bookingId: booking.id,
                         serviceId: svc.id,
-                        quantity: 1 + Math.floor(Math.random() * 2),
-                        amount: svc.price,
-                        propertyId: pid,
+                        quantity: qty,
+                        unitPrice: svc.price,
+                        amount: svc.price * qty,
                     }));
                 }
             }
@@ -309,7 +310,7 @@ export class SeedService implements OnApplicationBootstrap {
         for (let i = 0; i < 40; i++) {
             const room = rnd(rooms);
             await taskRepo.save(taskRepo.create({
-                title: `${rnd(['Dọn phòng', 'Vệ sinh', 'Sửa chữa', 'Kiểm tra'])} ${room.number}`,
+                title: `${rnd(['Dọn phòng', 'Vệ sinh', 'Sửa chữa', 'Kiểm tra'])} ${room.roomNumber}`,
                 type: rnd([TaskType.HOUSEKEEPING, TaskType.MAINTENANCE]),
                 status: rnd([TaskStatus.COMPLETED, TaskStatus.COMPLETED, TaskStatus.IN_PROGRESS, TaskStatus.PENDING]),
                 roomId: room.id,
@@ -443,15 +444,15 @@ export class SeedService implements OnApplicationBootstrap {
         const laundryRepo = this.dataSource.getRepository(LaundryOrder);
         const laundryItemRepo = this.dataSource.getRepository(LaundryOrderItem);
         const laundryDescriptions = ['Áo sơ mi', 'Quần jean', 'Váy', 'Áo khoác', 'Đầm', 'Khăn tắm', 'Ga giường'];
-        const laundryStatuses = [LaundryStatus.PENDING, LaundryStatus.IN_PROGRESS, LaundryStatus.COMPLETED, LaundryStatus.DELIVERED];
+        const laundryStatuses = [LaundryStatus.PENDING, LaundryStatus.PROCESSING, LaundryStatus.DONE, LaundryStatus.DELIVERED];
         for (let i = 0; i < 15; i++) {
             const room = rnd(rooms);
             const order = await laundryRepo.save(laundryRepo.create({
                 propertyId: pid,
                 guestName: rnd(guestNames),
-                roomNumber: room.number,
+                roomNumber: room.roomNumber,
                 status: rnd(laundryStatuses),
-                notes: rnd([null, 'Giặt khô', 'Có vết bẩn', null]),
+                notes: rnd([undefined, 'Giặt khô', 'Có vết bẩn', undefined]),
             }));
             const numItems = 1 + Math.floor(Math.random() * 3);
             let total = 0;
