@@ -494,7 +494,7 @@ for (let i = 0; i < 15; i++) {
 }
 this.logger.log('  ✓ 15 laundry orders');
 
-// ── Inventory Items ──
+// ── Inventory Items (upsert) ──
 const inventoryRepo = this.dataSource.getRepository(InventoryItem);
 const inventoryData = [
     { name: 'Khăn tắm trắng', unit: 'cái', category: 'Vải', currentStock: 200, minStock: 50, unitCost: 45000 },
@@ -518,7 +518,7 @@ for (const item of inventoryData) {
 }
 this.logger.log(`  ✓ ${inventoryData.length} inventory items`);
 
-// ── Vehicles ──
+// ── Vehicles (upsert) ──
 const vehicleRepo = this.dataSource.getRepository(Vehicle);
 const vehicleRentalRepo = this.dataSource.getRepository(VehicleRental);
 const vehiclesData = [
@@ -567,29 +567,17 @@ this.logger.log(`  ✓ ${vehicles.length} vehicles + 8 rentals`);
 const websiteRepo = this.dataSource.getRepository(WebsiteConfig);
 let websiteConfig = await websiteRepo.findOne({ where: { propertyId: pid } });
 if (websiteConfig) {
-    websiteConfig = await websiteRepo.save({
-        ...websiteConfig, domain: 'phuongnam-hotel.vn', theme: 'modern',
-        heroSection: { title: 'Khách Sạn Phương Nam', subtitle: 'Trải nghiệm nghỉ dưỡng đẳng cấp giữa lòng Sài Gòn', imageUrl: '/images/hero.jpg' },
-        features: [
-            { icon: 'wifi', title: 'WiFi miễn phí', description: 'Internet tốc độ cao toàn khách sạn' },
-            { icon: 'pool', title: 'Hồ bơi vô cực', description: 'Tầng 15 với tầm nhìn toàn cảnh' },
-            { icon: 'spa', title: 'Spa & Massage', description: 'Dịch vụ thư giãn cao cấp' },
-            { icon: 'restaurant', title: 'Nhà hàng ẩm thực', description: 'Buffet sáng và thực đơn đa dạng' },
-        ],
-        socialLinks: { facebook: 'https://facebook.com/phuongnamhotel', instagram: 'https://instagram.com/phuongnamhotel' },
-    });
+    await websiteRepo.save({ ...websiteConfig, domain: 'phuongnam-hotel.vn', theme: 'modern' });
 } else {
     await websiteRepo.save(websiteRepo.create({
-        domain: 'phuongnam-hotel.vn', theme: 'modern',
-        heroSection: { title: 'Khách Sạn Phương Nam', subtitle: 'Trải nghiệm nghỉ dưỡng đẳng cấp giữa lòng Sài Gòn', imageUrl: '/images/hero.jpg' },
+        domain: 'phuongnam-hotel.vn', theme: 'modern', isActive: true, propertyId: pid,
+        heroSection: { title: 'Khách Sạn Phương Nam', subtitle: 'Trải nghiệm nghỉ dưỡng đẳng cấp', imageUrl: '/images/hero.jpg' },
         features: [
             { icon: 'wifi', title: 'WiFi miễn phí', description: 'Internet tốc độ cao toàn khách sạn' },
             { icon: 'pool', title: 'Hồ bơi vô cực', description: 'Tầng 15 với tầm nhìn toàn cảnh' },
             { icon: 'spa', title: 'Spa & Massage', description: 'Dịch vụ thư giãn cao cấp' },
-            { icon: 'restaurant', title: 'Nhà hàng ẩm thực', description: 'Buffet sáng và thực đơn đa dạng' },
         ],
-        socialLinks: { facebook: 'https://facebook.com/phuongnamhotel', instagram: 'https://instagram.com/phuongnamhotel' },
-        isActive: true, propertyId: pid,
+        socialLinks: { facebook: 'https://facebook.com/phuongnamhotel' },
     }));
 }
 this.logger.log('  ✓ Website config');
@@ -610,6 +598,7 @@ for (const t of templates) {
     }
 }
 this.logger.log('  ✓ Print templates');
+
 this.logger.log('════════════════════════════════════════');
 this.logger.log('  ✅ SEED COMPLETE');
 this.logger.log(`  Property : ${property.name}`);
@@ -618,5 +607,3 @@ this.logger.log(`  Bookings : ${bookingCount}`);
 this.logger.log(`  Guests   : ${guests.length}`);
 this.logger.log(`  Services : ${services.length}`);
 this.logger.log('════════════════════════════════════════');
-    }
-}
