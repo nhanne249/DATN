@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import { Property } from './property/entities/property.entity';
 import { User } from './user/entities/user.entity';
 import { RoomType, RoomTypeKind } from './room/entities/room-type.entity';
@@ -197,10 +197,16 @@ export class SeedService implements OnApplicationBootstrap {
 
         // ── Bookings (delete & recreate for freshness) ──
         const now = new Date();
-        await serviceUsageRepo.clear();
-        await paymentRepo.delete({ propertyId: pid });
-        await bookingRoomRepo.delete({});
-        await bookingRepo.delete({ propertyId: pid });
+        // Get booking IDs first, then delete children in FK order
+        const existingBookings = await bookingRepo.find({ where: { propertyId: pid }, select: ['id'] });
+        const existingBookingIds = existingBookings.map(b => b.id);
+        if (existingBookingIds.length > 0) {
+            await vehicleRentalRepo.delete({ propertyId: pid });
+            await serviceUsageRepo.delete({ bookingId: In(existingBookingIds) });
+            await paymentRepo.delete({ propertyId: pid });
+            await bookingRoomRepo.delete({});
+            await bookingRepo.delete({ propertyId: pid });
+        }
         let bookingCount = 0;
         const roomTypeRates: Record<string, number> = {};
         for (const rt of roomTypes) { roomTypeRates[rt.id] = 800000 + Math.floor(Math.random() * 2700000); }
@@ -299,7 +305,7 @@ export class SeedService implements OnApplicationBootstrap {
         this.logger.log('✓ Minibar items');
 
         // ── Laundry Orders (delete & recreate) ──
-        await laundryItemRepo.delete({ orderId: undefined });
+        await laundryItemRepo.delete({});
         await laundryRepo.delete({ propertyId: pid });
         for (let i = 0; i < 15; i++) {
             const room = rnd(rooms);
