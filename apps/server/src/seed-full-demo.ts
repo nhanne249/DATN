@@ -21,7 +21,7 @@ import { Category } from './settings/entities/category.entity';
 import { ROLE } from './user/enum/role';
 import { PermissionService } from './permission/permission.service';
 import * as bcrypt from 'bcrypt';
-import { addDays, subDays, setHours, format } from 'date-fns';
+import { addDays, subDays, format } from 'date-fns';
 
 function rnd<T>(arr: T[]): T {
     return arr[Math.floor(Math.random() * arr.length)];
@@ -129,11 +129,11 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
 
     // ── Room Types ──
     const roomTypesData = [
-        { name: 'Phòng Standard', kind: RoomTypeKind.STANDARD, baseRate: 800000, capacity: 2 },
-        { name: 'Phòng Deluxe', kind: RoomTypeKind.DELUXE, baseRate: 1200000, capacity: 2 },
-        { name: 'Phòng Suite', kind: RoomTypeKind.SUITE, baseRate: 2000000, capacity: 3 },
-        { name: 'Phòng Family', kind: RoomTypeKind.FAMILY, baseRate: 1800000, capacity: 4 },
-        { name: 'Phòng VIP', kind: RoomTypeKind.VIP, baseRate: 3500000, capacity: 2 },
+        { name: 'Phòng Standard', code: 'STD', kind: RoomTypeKind.ROOM, basePrice: 800000, maxAdults: 2, maxChildren: 1 },
+        { name: 'Phòng Deluxe', code: 'DLX', kind: RoomTypeKind.ROOM, basePrice: 1200000, maxAdults: 2, maxChildren: 1 },
+        { name: 'Phòng Suite', code: 'SUT', kind: RoomTypeKind.ROOM, basePrice: 2000000, maxAdults: 3, maxChildren: 1 },
+        { name: 'Phòng Family', code: 'FAM', kind: RoomTypeKind.ROOM, basePrice: 1800000, maxAdults: 4, maxChildren: 2 },
+        { name: 'Phòng VIP', code: 'VIP', kind: RoomTypeKind.ROOM, basePrice: 3500000, maxAdults: 2, maxChildren: 1 },
     ];
 
     const roomTypes: RoomType[] = [];
@@ -148,21 +148,21 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
 
     // ── Rooms ──
     const floors = [1, 2, 3, 4, 5];
-    const roomsData: Array<{ number: string; roomType: RoomType; floor: number; status: RoomStatus }> = [];
+    const roomsData: Array<{ roomNumber: string; roomTypeId: string; floor: string; status: RoomStatus }> = [];
     for (const floor of floors) {
         for (let i = 1; i <= 10; i++) {
             const roomNum = `${floor}${String(i).padStart(2, '0')}`;
             const rt = roomTypes[(i - 1) % roomTypes.length];
             const statuses = [RoomStatus.AVAILABLE, RoomStatus.AVAILABLE, RoomStatus.AVAILABLE, RoomStatus.OCCUPIED, RoomStatus.CLEANING, RoomStatus.MAINTENANCE];
-            roomsData.push({ number: roomNum, roomType: rt, floor, status: rnd(statuses) });
+            roomsData.push({ roomNumber: roomNum, roomTypeId: rt.id, floor: String(floor), status: rnd(statuses) });
         }
     }
 
     const rooms: Room[] = [];
     for (const r of roomsData) {
-        let existing = await roomRepo.findOne({ where: { number: r.number, propertyId: pid } });
+        let existing = await roomRepo.findOne({ where: { roomNumber: r.roomNumber, roomTypeId: r.roomTypeId } });
         if (!existing) {
-            existing = await roomRepo.save(roomRepo.create({ ...r, propertyId: pid }));
+            existing = await roomRepo.save(roomRepo.create(r));
         }
         rooms.push(existing);
     }
@@ -170,14 +170,14 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
 
     // ── Services ──
     const servicesData = [
-        { name: 'Giặt ủi', price: 50000, type: ServiceType.MINIBAR },
-        { name: 'Mini Bar', price: 120000, type: ServiceType.MINIBAR },
-        { name: 'Spa & Massage', price: 500000, type: ServiceType.SPA },
-        { name: 'Đưa đón sân bay', price: 350000, type: ServiceType.TRANSPORT },
-        { name: 'Bữa sáng buffet', price: 250000, type: ServiceType.OTHER },
-        { name: ' Thuê xe máy', price: 150000, type: ServiceType.TRANSPORT },
-        { name: 'Bãi đậu xe', price: 80000, type: ServiceType.OTHER },
-        { name: 'Giữ hành lý', price: 30000, type: ServiceType.OTHER },
+        { name: 'Giặt ủi', price: 50000, group: 'laundry' },
+        { name: 'Mini Bar', price: 120000, group: 'minibar' },
+        { name: 'Spa & Massage', price: 500000, group: 'spa' },
+        { name: 'Đưa đón sân bay', price: 350000, group: 'transport' },
+        { name: 'Bữa sáng buffet', price: 250000, group: 'food' },
+        { name: 'Thuê xe máy', price: 150000, group: 'transport' },
+        { name: 'Bãi đậu xe', price: 80000, group: 'parking' },
+        { name: 'Giữ hành lý', price: 30000, group: 'other' },
     ];
 
     const services: Service[] = [];
@@ -186,6 +186,7 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
         if (!existing) {
             existing = await serviceRepo.save(serviceRepo.create({
                 ...s,
+                type: ServiceType.SERVICE,
                 pricingMode: PricingMode.FIXED,
                 isActive: true,
                 propertyId: pid,
@@ -239,15 +240,17 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
         const checkOut = addDays(checkIn, nights);
         const guest = rnd(guests);
         const room = rnd(rooms);
-        const rt = room.roomType;
-        const totalAmount = rt.baseRate * nights;
+        const roomType = roomTypes.find((rt) => rt.id === room.roomTypeId) || roomTypes[0];
+        const totalAmount = roomType.basePrice * nights;
         const status = dayOffset < -1 ? BookingStatus.CHECKED_OUT
             : dayOffset === -1 ? rnd([BookingStatus.CHECKED_IN, BookingStatus.CHECKED_OUT])
                 : dayOffset <= 0 ? BookingStatus.CHECKED_IN
                     : BookingStatus.CONFIRMED;
 
+        const notesVal = rnd([undefined, 'Yêu cầu phòng tầng cao', 'Khách VIP', 'Có trẻ em', undefined]);
+
         const booking = await bookingRepo.save(bookingRepo.create({
-            code: bookingCode(),
+            bookingCode: genBookingCode(),
             guestId: guest.id,
             propertyId: pid,
             checkIn,
@@ -255,15 +258,15 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
             totalAmount,
             status,
             source: rnd(['Walk-in', 'Điện thoại', 'Website', 'Booking.com', 'Agoda']),
-            notes: rnd([null, 'Yêu cầu phòng tầng cao', 'Khách VIP', 'Có trẻ em', null]),
+            notes: notesVal,
+            adults: 1 + Math.floor(Math.random() * 2),
+            children: Math.floor(Math.random() * 2),
         }));
 
         await bookingRoomRepo.save(bookingRoomRepo.create({
             bookingId: booking.id,
             roomId: room.id,
-            roomTypeId: rt.id,
-            rate: rt.baseRate,
-            nights,
+            priceAtBooking: roomType.basePrice,
         }));
 
         // Create payment for checked-out bookings
@@ -275,7 +278,6 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
                 amount: paidAmount,
                 method: rnd([PaymentMethod.CASH, PaymentMethod.TRANSFER, PaymentMethod.CREDIT_CARD]),
                 status: PaymentStatus.COMPLETED,
-                notes: 'Thanh toán khi trả phòng',
             }));
         }
 
@@ -284,12 +286,13 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
             const numServices = 1 + Math.floor(Math.random() * 3);
             for (let s = 0; s < numServices; s++) {
                 const svc = rnd(services);
+                const qty = 1 + Math.floor(Math.random() * 2);
                 await serviceUsageRepo.save(serviceUsageRepo.create({
                     bookingId: booking.id,
                     serviceId: svc.id,
-                    quantity: 1 + Math.floor(Math.random() * 2),
-                    amount: svc.price,
-                    propertyId: pid,
+                    quantity: qty,
+                    unitPrice: svc.price,
+                    amount: svc.price * qty,
                 }));
             }
         }
@@ -331,7 +334,7 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
     const tasks: Task[] = [];
     for (let i = 0; i < 40; i++) {
         const room = rnd(rooms);
-        const title = rnd(taskTitles).replace('{room}', room.number);
+        const title = rnd(taskTitles).replace('{room}', room.roomNumber);
         const task = await taskRepo.save(taskRepo.create({
             title,
             type: rnd(taskTypes),
