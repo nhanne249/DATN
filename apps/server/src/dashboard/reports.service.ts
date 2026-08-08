@@ -56,24 +56,26 @@ export class ReportsService {
 
     const months = eachMonthOfInterval({ start: startDate, end: endDate });
 
-    return months.map((month) => {
-      const monthStr = format(month, 'MM/yyyy');
-      const monthPayments = payments.filter(
-        (p) => format(p.createdAt, 'MM/yyyy') === monthStr,
-      );
-      const monthExpenses = expenses.filter(
-        (e) => format(e.date, 'MM/yyyy') === monthStr,
-      );
+    return Promise.all(
+      months.map(async (month) => {
+        const monthStr = format(month, 'MM/yyyy');
+        const monthPayments = payments.filter(
+          (p) => format(p.createdAt, 'MM/yyyy') === monthStr,
+        );
+        const monthExpenses = expenses.filter(
+          (e) => format(e.date, 'MM/yyyy') === monthStr,
+        );
 
-      const bookings = this.getBookingsForMonth(propertyId, month);
+        const bookings = await this.getBookingsForMonth(propertyId, month);
 
-      return {
-        month: monthStr,
-        revenue: monthPayments.reduce((sum, p) => sum + p.amount, 0),
-        expense: monthExpenses.reduce((sum, e) => sum + e.amount, 0),
-        occupancy: totalRooms > 0 ? Math.round((bookings.length / Math.max(1, totalRooms * 30)) * 100) : 0,
-      };
-    });
+        return {
+          month: monthStr,
+          revenue: monthPayments.reduce((sum, p) => sum + p.amount, 0),
+          expense: monthExpenses.reduce((sum, e) => sum + e.amount, 0),
+          occupancy: totalRooms > 0 ? Math.round((bookings.length / Math.max(1, totalRooms * 30)) * 100) : 0,
+        };
+      }),
+    );
   }
 
   async getRevenueReport(propertyId: string, startDate: Date, endDate: Date) {
@@ -214,7 +216,7 @@ export class ReportsService {
       this.roomRepo.count({
         where: { roomType: { propertyId } },
       }),
-      this.getTasksForProperty(propertyId),
+      await this.getTasksForProperty(propertyId),
     ]);
 
     let totalCheckIn = 0;
