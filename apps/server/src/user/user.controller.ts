@@ -73,6 +73,10 @@ export class UserController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'List internal users for current property' })
   listInternalUsers(@Request() req: RequestWithUser) {
+    // Admin without propertyId sees all users; property-scoped users see their property
+    if (req.user.role === ROLE.ADMIN && !req.user.propertyId) {
+      return this.userService.findAll();
+    }
     const propertyId = req.user.propertyId;
     if (!propertyId) throw new ForbiddenException('No property associated with this account');
     return this.userService.findInternalUsersByProperty(propertyId);
