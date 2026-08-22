@@ -30,6 +30,9 @@ import { MediaModule } from './media/media.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { PermissionModule } from './permission/permission.module';
 import { AdminModule } from './admin/admin.module';
+import { AssetModule } from './asset/asset.module';
+import { AssetSchema } from './asset/entities/asset-schema.entity';
+import { RoomAsset } from './asset/entities/room-asset.entity';
 import { PropertyAccessGuard } from './auth/guards/property-access.guard';
 import { KeepAliveSignal } from './keepalive/keepalive-signal.entity';
 import { SeedService } from './seed-startup.service';
@@ -100,6 +103,7 @@ export const resolveTypeOrmSslConfig = (config: ConfigService) => {
       OtaChannel, OtaMapping, SyncLog, MinibarItem,
       LaundryOrder, LaundryOrderItem, InventoryItem,
       Vehicle, VehicleRental, WebsiteConfig, PrintTemplate,
+      AssetSchema, RoomAsset,
     ]),
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
@@ -140,6 +144,7 @@ export const resolveTypeOrmSslConfig = (config: ConfigService) => {
     InventoryModule,
     PermissionModule,
     AdminModule,
+    AssetModule,
   ],
   controllers: [AppController],
   providers: [AppService, SeedService, PropertyAccessGuard],

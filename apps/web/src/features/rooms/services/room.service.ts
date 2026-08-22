@@ -21,14 +21,18 @@ export interface Room {
   status: 'AVAILABLE' | 'OCCUPIED' | 'CLEANING' | 'MAINTENANCE' | 'BLOCKED';
   notes?: string;
   photos?: string[];
+  roomAssets?: any[];
 }
 
 export const roomService = {
   // Rooms
-  getRooms: (propertyId: string) => 
+  getRooms: (propertyId: string) =>
     axiosInstance.get<Room[]>(`/rooms?propertyId=${propertyId}`),
-  
-  createRoom: (data: Partial<Room>) => 
+
+  getRoom: (id: string) =>
+    axiosInstance.get<Room>(`/rooms/${id}`),
+
+  createRoom: (data: Partial<Room>) =>
     axiosInstance.post<Room>('/rooms', data),
   
   updateRoom: (id: string, data: Partial<Room>) => 

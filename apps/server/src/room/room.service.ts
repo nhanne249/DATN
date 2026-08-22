@@ -75,7 +75,7 @@ export class RoomService {
   async findOneRoom(id: string): Promise<Room> {
     const room = await this.roomRepo.findOne({
       where: { id },
-      relations: ['roomType'],
+      relations: ['roomType', 'roomAssets', 'roomAssets.schema'],
     });
     if (!room) throw new NotFoundException('Room not found');
     return room;

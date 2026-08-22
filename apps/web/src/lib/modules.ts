@@ -11,6 +11,7 @@ export const MODULES = [
   { key: 'inventory', label: 'Kho hàng', route: '/dashboard/inventory' },
   { key: 'rentals', label: 'Thuê xe', route: '/dashboard/rentals' },
   { key: 'rooms', label: 'Quản lý phòng', route: '/dashboard/rooms' },
+  { key: 'asset_schemas', label: 'Thiết kế vật tư', route: '/dashboard/asset-schemas' },
   { key: 'customers', label: 'Khách hàng', route: '/dashboard/customers' },
   { key: 'website', label: 'Website', route: '/dashboard/website' },
   { key: 'invoices', label: 'Hóa đơn', route: '/dashboard/invoices' },

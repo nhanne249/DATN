@@ -13,6 +13,7 @@ import { Guest } from '../guest/entities/guest.entity';
 import { Property } from '../property/entities/property.entity';
 import { Room, RoomStatus } from '../room/entities/room.entity';
 import { RoomType } from '../room/entities/room-type.entity';
+import { RoomAsset } from '../asset/entities/room-asset.entity';
 import { WebsiteConfig } from './entities/website-config.entity';
 import { WebsiteService } from './website.service';
 import { CreatePublicBookingDto } from './dto/public-booking.dto';
@@ -20,6 +21,11 @@ import { CreatePublicBookingDto } from './dto/public-booking.dto';
 export interface PublicRoomType extends RoomType {
   rooms: Room[];
   availableCount: number;
+  assets?: Array<{
+    name: string;
+    quantity: number;
+    schemaName: string;
+  }>;
 }
 
 @Injectable()
@@ -35,6 +41,8 @@ export class PublicService {
     private readonly roomTypeRepo: Repository<RoomType>,
     @InjectRepository(Room)
     private readonly roomRepo: Repository<Room>,
+    @InjectRepository(RoomAsset)
+    private readonly roomAssetRepo: Repository<RoomAsset>,
     @InjectRepository(BookingRoom)
     private readonly bookingRoomRepo: Repository<BookingRoom>,
     @InjectRepository(Guest)
@@ -58,6 +66,31 @@ export class PublicService {
   private pickString(record: Record<string, unknown>, key: string): string {
     const value = record[key];
     return typeof value === 'string' ? value : '';
+  }
+
+  private aggregateRoomAssets(
+    assetsByRoom: Record<string, RoomAsset[]>,
+    roomIds: string[],
+  ): Array<{ name: string; quantity: number; schemaName: string }> {
+    const assetMap = new Map<string, { name: string; quantity: number; schemaName: string }>();
+
+    for (const roomId of roomIds) {
+      const assets = assetsByRoom[roomId] || [];
+      for (const asset of assets) {
+        const key = `${asset.schemaId}-${asset.name}`;
+        if (assetMap.has(key)) {
+          assetMap.get(key)!.quantity += asset.quantity;
+        } else {
+          assetMap.set(key, {
+            name: asset.name,
+            quantity: asset.quantity,
+            schemaName: asset.schema?.name || '',
+          });
+        }
+      }
+    }
+
+    return Array.from(assetMap.values());
   }
 
   private async resolvePropertyBySlug(slug: string): Promise<Property> {
@@ -139,6 +172,25 @@ export class PublicService {
       order: { sortOrder: 'ASC', createdAt: 'ASC' },
     });
 
+    // Fetch all room assets for this property
+    const allRoomIds = roomTypes.flatMap((rt) =>
+      (rt.rooms || []).map((r) => r.id),
+    );
+    let allAssets: RoomAsset[] = [];
+    if (allRoomIds.length > 0) {
+      allAssets = await this.roomAssetRepo.find({
+        where: allRoomIds.map((roomId) => ({ roomId })),
+        relations: ['schema'],
+      });
+    }
+
+    // Group assets by roomId
+    const assetsByRoom: Record<string, RoomAsset[]> = {};
+    for (const asset of allAssets) {
+      if (!assetsByRoom[asset.roomId]) assetsByRoom[asset.roomId] = [];
+      assetsByRoom[asset.roomId].push(asset);
+    }
+
     return roomTypes.map((roomType): PublicRoomType => {
       const activeRooms = (roomType.rooms || []).filter(
         (room) =>
@@ -149,10 +201,20 @@ export class PublicService {
         (room) => room.status === RoomStatus.AVAILABLE,
       ).length;
 
+      // Attach assets to each room
+      const roomsWithAssets = activeRooms.map((room) => ({
+        ...room,
+        assets: assetsByRoom[room.id] || [],
+      }));
+
+      // Aggregate unique assets across all rooms for this room type
+      const aggregatedAssets = this.aggregateRoomAssets(assetsByRoom, activeRooms.map(r => r.id));
+
       return {
         ...roomType,
-        rooms: activeRooms,
+        rooms: roomsWithAssets as any,
         availableCount,
+        assets: aggregatedAssets,
       };
     });
   }

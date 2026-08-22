@@ -256,6 +256,20 @@ export default function HomePage() {
                       <span>👤 {rt.maxAdults} người lớn</span>
                       {rt.maxChildren > 0 && <span>👧 {rt.maxChildren} trẻ em</span>}
                     </div>
+                    {/* Room assets */}
+                    {rt.assets && rt.assets.length > 0 && (
+                      <div className="mb-4">
+                        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Vật tư trong phòng</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {rt.assets.map((asset: any, idx: number) => (
+                            <span key={idx} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gray-100 text-xs text-gray-600 border border-gray-200">
+                              {asset.name}
+                              {asset.quantity > 1 && <span className="text-gray-400">×{asset.quantity}</span>}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between">
                       <div>
                         <span className="text-2xl font-extrabold" style={{ color: primaryColor }}>

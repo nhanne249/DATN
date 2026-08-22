@@ -1,11 +1,12 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { Plus, Edit, Trash2 } from 'lucide-react';
+import { Plus, Edit, Trash2, Eye } from 'lucide-react';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 
@@ -13,6 +14,7 @@ import { useRooms, useRoomTypes, useRoomMutation } from '../hooks/use-rooms';
 import { RoomModal } from './RoomModal';
 
 export function RoomTable({ propertyId }: { propertyId: string }) {
+    const router = useRouter();
     const { data: rooms = [], isLoading: isRoomsLoading } = useRooms(propertyId);
     const { data: roomTypes = [], isLoading: isTypesLoading } = useRoomTypes(propertyId);
     const { deleteRoom } = useRoomMutation(propertyId);
@@ -90,6 +92,9 @@ export function RoomTable({ propertyId }: { propertyId: string }) {
                                     <TableCell>{getStatusBadge(room.status)}</TableCell>
                                     <TableCell className="text-gray-500 text-sm max-w-[200px] truncate" title={room.notes}>{room.notes || '-'}</TableCell>
                                     <TableCell className="text-right">
+                                        <Button variant="ghost" size="icon" onClick={() => router.push(`/dashboard/rooms/${room.id}`)} className="text-gray-500 hover:text-violet-700 hover:bg-violet-50">
+                                            <Eye className="h-4 w-4" />
+                                        </Button>
                                         <Button variant="ghost" size="icon" onClick={() => { setEditingRoom(room); setIsModalOpen(true); }} className="text-gray-500 hover:text-blue-700 hover:bg-gray-100">
                                             <Edit className="h-4 w-4" />
                                         </Button>

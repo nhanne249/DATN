@@ -135,7 +135,10 @@ const menuItems: MenuItem[] = [
     {
         label: 'Quản lý phòng',
         icon: Hotel,
-        href: '/dashboard/rooms',
+        children: [
+            { label: 'Danh sách phòng', href: '/dashboard/rooms' },
+            { label: 'Thiết kế vật tư', href: '/dashboard/asset-schemas' },
+        ],
     },
     {
         label: 'Khách hàng',

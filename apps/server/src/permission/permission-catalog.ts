@@ -29,6 +29,7 @@ export const HOTEL_PERMISSION_CATALOG: CatalogResource[] = [
   { key: 'entity.e_invoice',       name: 'Hóa đơn điện tử',          type: 'ENTITY', defaultActions: [...DEFAULT_ACTIONS] },
   { key: 'entity.user',            name: 'Tài khoản nhân viên',       type: 'ENTITY', defaultActions: [...DEFAULT_ACTIONS] },
   { key: 'entity.permission',      name: 'Quản trị phân quyền',       type: 'ENTITY', defaultActions: [...DEFAULT_ACTIONS] },
+  { key: 'entity.room_asset',     name: 'Vật tư phòng',              type: 'ENTITY', defaultActions: [...DEFAULT_ACTIONS] },
 
   // PAGE Resources (only 'view' action)
   { key: 'page.dashboard',       name: 'Trang chủ / Tổng quan',       type: 'PAGE', defaultActions: ['view'] },
@@ -51,6 +52,7 @@ export const HOTEL_PERMISSION_CATALOG: CatalogResource[] = [
   { key: 'page.permissions',     name: 'Trang thiết lập phân quyền',   type: 'PAGE', defaultActions: ['view'] },
   { key: 'page.users',           name: 'Trang quản lý nhân sự',        type: 'PAGE', defaultActions: ['view'] },
   { key: 'page.settings',        name: 'Trang cấu hình khách sạn',    type: 'PAGE', defaultActions: ['view'] },
+  { key: 'page.asset_schemas',   name: 'Trang thiết kế vật tư',       type: 'PAGE', defaultActions: ['view'] },
 ];
 
 /**
