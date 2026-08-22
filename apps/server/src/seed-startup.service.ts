@@ -28,6 +28,8 @@ import { Vehicle, VehicleType, VehicleStatus } from './rental/entities/vehicle.e
 import { VehicleRental, RentalStatus } from './rental/entities/vehicle-rental.entity';
 import { WebsiteConfig } from './website/entities/website-config.entity';
 import { PrintTemplate } from './settings/entities/print-template.entity';
+import { AssetSchema } from './asset/entities/asset-schema.entity';
+import { RoomAsset } from './asset/entities/room-asset.entity';
 import { ROLE } from './user/enum/role';
 import * as bcrypt from 'bcrypt';
 import { addDays, subDays, format } from 'date-fns';
@@ -361,6 +363,111 @@ export class SeedService implements OnApplicationBootstrap {
             else await printRepo.save(printRepo.create({ ...t, isActive: true, propertyId: pid }));
         }
         this.logger.log('✓ Print templates');
+
+        // ── Asset Schemas & Room Assets ──
+        const schemaRepo = this.dataSource.getRepository(AssetSchema);
+        const roomAssetRepo = this.dataSource.getRepository(RoomAsset);
+
+        // Check if already seeded
+        const existingSchemas = await schemaRepo.find({ where: { propertyId: pid } });
+        if (existingSchemas.length === 0) {
+            // Schema: Đồ điện tử
+            const electronicsSchema = await schemaRepo.save(schemaRepo.create({
+                propertyId: pid,
+                name: 'Đồ điện tử',
+                description: 'Các thiết bị điện tử trong phòng',
+                attributes: [
+                    { key: 'brand', label: 'Thương hiệu', type: 'text', required: true, suggestions: ['Samsung', 'LG', 'Panasonic', 'Sony'] },
+                    { key: 'model', label: 'Model', type: 'text', required: false, suggestions: [] },
+                    { key: 'warranty_months', label: 'Bảo hành (tháng)', type: 'number', required: false, suggestions: [] },
+                    { key: 'condition', label: 'Tình trạng', type: 'select', required: true, suggestions: ['Mới', 'Tốt', 'Cần sửa chữa', 'Hư hỏng'] },
+                ],
+            }));
+
+            // Schema: Đồ nội thất
+            const furnitureSchema = await schemaRepo.save(schemaRepo.create({
+                propertyId: pid,
+                name: 'Đồ nội thất',
+                description: 'Nội thất trong phòng',
+                attributes: [
+                    { key: 'material', label: 'Chất liệu', type: 'select', required: true, suggestions: ['Gỗ tự nhiên', 'Gỗ công nghiệp', 'Kim loại', 'Vải', 'Da'] },
+                    { key: 'color', label: 'Màu sắc', type: 'text', required: false, suggestions: [] },
+                    { key: 'condition', label: 'Tình trạng', type: 'select', required: true, suggestions: ['Mới', 'Tốt', 'Cần sửa chữa'] },
+                ],
+            }));
+
+            // Schema: Vệ sinh
+            const hygieneSchema = await schemaRepo.save(schemaRepo.create({
+                propertyId: pid,
+                name: 'Vệ sinh & Tiện nghi',
+                description: 'Đồ dùng vệ sinh và tiện nghi',
+                attributes: [
+                    { key: 'brand', label: 'Thương hiệu', type: 'text', required: false, suggestions: ['White Sonata', 'Essentials', "L'Occitane"] },
+                    { key: 'is_consumable', label: 'Tiêu hao', type: 'select', required: true, suggestions: ['Có', 'Không'] },
+                ],
+            }));
+
+            // Assign assets to rooms
+            const allRooms = await roomRepo.find({ where: { roomType: { propertyId: pid } }, relations: ['roomType'] });
+            let assetCount = 0;
+
+            for (const room of allRooms) {
+                const roomNum = parseInt(room.roomNumber);
+                const isHighFloor = roomNum >= 700;
+                const isSuite = roomNum >= 900;
+
+                // Electronics
+                await roomAssetRepo.save(roomAssetRepo.create({
+                    propertyId: pid, roomId: room.id, schemaId: electronicsSchema.id,
+                    name: isSuite ? 'Tivi Samsung 65 inch QLED' : isHighFloor ? 'Tivi Samsung 55 inch' : 'Tivi Samsung 43 inch',
+                    quantity: 1,
+                    attributeValues: { brand: 'Samsung', warranty_months: isSuite ? 36 : 24, condition: 'Tốt' },
+                }));
+                await roomAssetRepo.save(roomAssetRepo.create({
+                    propertyId: pid, roomId: room.id, schemaId: electronicsSchema.id,
+                    name: isSuite ? 'Điều hòa Panasonic 2.5HP' : isHighFloor ? 'Điều hòa Panasonic 1.5HP' : 'Điều hòa Panasonic 1HP',
+                    quantity: 1,
+                    attributeValues: { brand: 'Panasonic', warranty_months: isSuite ? 36 : 24, condition: 'Tốt' },
+                }));
+                if (isHighFloor) {
+                    await roomAssetRepo.save(roomAssetRepo.create({
+                        propertyId: pid, roomId: room.id, schemaId: electronicsSchema.id,
+                        name: 'Két sắt', quantity: 1,
+                        attributeValues: { brand: 'Samsung', warranty_months: 36, condition: 'Mới' },
+                    }));
+                }
+                assetCount += isHighFloor ? 3 : 2;
+
+                // Furniture
+                await roomAssetRepo.save(roomAssetRepo.create({
+                    propertyId: pid, roomId: room.id, schemaId: furnitureSchema.id,
+                    name: isSuite ? 'Giường King Supreme' : 'Giường đôi',
+                    quantity: 1,
+                    attributeValues: { material: 'Gỗ tự nhiên', condition: 'Tốt' },
+                }));
+                await roomAssetRepo.save(roomAssetRepo.create({
+                    propertyId: pid, roomId: room.id, schemaId: furnitureSchema.id,
+                    name: 'Bàn làm việc', quantity: 1,
+                    attributeValues: { material: 'Gỗ công nghiệp', condition: 'Tốt' },
+                }));
+                assetCount += 2;
+
+                // Hygiene
+                await roomAssetRepo.save(roomAssetRepo.create({
+                    propertyId: pid, roomId: room.id, schemaId: hygieneSchema.id,
+                    name: 'Bộ khăn tắm', quantity: isSuite ? 4 : 2,
+                    attributeValues: { brand: "White Sonata", is_consumable: 'Không' },
+                }));
+                await roomAssetRepo.save(roomAssetRepo.create({
+                    propertyId: pid, roomId: room.id, schemaId: hygieneSchema.id,
+                    name: 'Bộ dầu gội & sữa tắm', quantity: 1,
+                    attributeValues: { brand: 'Essentials', is_consumable: 'Có' },
+                }));
+                assetCount += 2;
+            }
+
+            this.logger.log(`✓ Asset schemas (3) + ${assetCount} room assets`);
+        }
 
         this.logger.log('════════════════════════════════════════');
         this.logger.log('✅ SEED COMPLETE');

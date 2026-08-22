@@ -15,6 +15,8 @@ import { Expense } from './finance/entities/expense.entity';
 import { Task, TaskType, TaskStatus } from './task/entities/task.entity';
 import { ROLE } from './user/enum/role';
 import { PermissionService } from './permission/permission.service';
+import { AssetSchema } from './asset/entities/asset-schema.entity';
+import { RoomAsset } from './asset/entities/room-asset.entity';
 import * as bcrypt from 'bcrypt';
 import { addDays, subDays, setHours } from 'date-fns';
 
@@ -294,6 +296,171 @@ export async function seedDemoData(ds: DataSource, permissionService: Permission
     createdRooms.push(room);
   }
   console.log(`✓ ${createdRooms.length} phòng`);
+
+  // ── Asset Schemas & Room Assets ──────────────────────────────────────────
+  const schemaRepo = ds.getRepository(AssetSchema);
+  const roomAssetRepo = ds.getRepository(RoomAsset);
+
+  // Tạo schema "Đồ điện tử"
+  let electronicsSchema = await schemaRepo.findOne({
+    where: { propertyId: property.id, name: 'Đồ điện tử' },
+  });
+  if (!electronicsSchema) {
+    electronicsSchema = await schemaRepo.save(schemaRepo.create({
+      propertyId: property.id,
+      name: 'Đồ điện tử',
+      description: 'Các thiết bị điện tử trong phòng',
+      attributes: [
+        { key: 'brand', label: 'Thương hiệu', type: 'text', required: true, suggestions: ['Samsung', 'LG', 'Panasonic', 'Sony', 'Toshiba'] },
+        { key: 'model', label: 'Model', type: 'text', required: false, suggestions: [] },
+        { key: 'warranty_months', label: 'Bảo hành (tháng)', type: 'number', required: false, suggestions: [] },
+        { key: 'condition', label: 'Tình trạng', type: 'select', required: true, suggestions: ['Mới', 'Tốt', 'Cần sửa chữa', 'Hư hỏng'] },
+        { key: 'notes', label: 'Ghi chú', type: 'textarea', required: false, suggestions: [] },
+      ],
+    }));
+    console.log('✓ Schema "Đồ điện tử"');
+  }
+
+  // Tạo schema "Đồ nội thất"
+  let furnitureSchema = await schemaRepo.findOne({
+    where: { propertyId: property.id, name: 'Đồ nội thất' },
+  });
+  if (!furnitureSchema) {
+    furnitureSchema = await schemaRepo.save(schemaRepo.create({
+      propertyId: property.id,
+      name: 'Đồ nội thất',
+      description: 'Nội thất và furnishings trong phòng',
+      attributes: [
+        { key: 'material', label: 'Chất liệu', type: 'select', required: true, suggestions: ['Gỗ tự nhiên', 'Gỗ công nghiệp', 'Kim loại', 'Vải', 'Da'] },
+        { key: 'color', label: 'Màu sắc', type: 'text', required: false, suggestions: ['Trắng', 'Nâu', 'Đen', 'Xám', 'Be'] },
+        { key: 'brand', label: 'Thương hiệu', type: 'text', required: false, suggestions: [] },
+        { key: 'condition', label: 'Tình trạng', type: 'select', required: true, suggestions: ['Mới', 'Tốt', 'Cần sửa chữa'] },
+      ],
+    }));
+    console.log('✓ Schema "Đồ nội thất"');
+  }
+
+  // Tạo schema "Vệ sinh"
+  let hygieneSchema = await schemaRepo.findOne({
+    where: { propertyId: property.id, name: 'Vệ sinh & Tiện nghi' },
+  });
+  if (!hygieneSchema) {
+    hygieneSchema = await schemaRepo.save(schemaRepo.create({
+      propertyId: property.id,
+      name: 'Vệ sinh & Tiện nghi',
+      description: 'Đồ dùng vệ sinh và tiện nghi cá nhân',
+      attributes: [
+        { key: 'brand', label: 'Thương hiệu', type: 'text', required: false, suggestions: ['White Sonata', 'Essentials', 'L'Occitane', 'Shiseido'] },
+        { key: 'quantity_per_set', label: 'SL mỗi bộ', type: 'number', required: false, suggestions: [] },
+        { key: 'is_consumable', label: 'Tiêu hao', type: 'select', required: true, suggestions: ['Có', 'Không'] },
+      ],
+    }));
+    console.log('✓ Schema "Vệ sinh & Tiện nghi"');
+  }
+
+  // Gán vật tư vào phòng (mẫu cho 3 loại phòng khác nhau)
+  const existingAssets = await roomAssetRepo.find({ where: { propertyId: property.id } });
+  if (existingAssets.length === 0) {
+    const assetsToSeed: Array<{
+      roomId: string;
+      schemaId: string;
+      name: string;
+      quantity: number;
+      attributeValues: Record<string, any>;
+    }> = [];
+
+    // Standard rooms (201-404): cơ bản
+    const stdRooms = createdRooms.filter(r => r.roomNumber.startsWith('2') || r.roomNumber.startsWith('3') || r.roomNumber === '401');
+    for (const room of stdRooms) {
+      assetsToSeed.push(
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Tivi Samsung 43 inch', quantity: 1, attributeValues: { brand: 'Samsung', model: 'UA43T5300', warranty_months: 24, condition: 'Tốt' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Điều hòa Panasonic 1HP', quantity: 1, attributeValues: { brand: 'Panasonic', model: 'CU/CS-12TKQ', warranty_months: 24, condition: 'Tốt' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Giường đôi', quantity: 1, attributeValues: { material: 'Gỗ tự nhiên', color: 'Nâu', condition: 'Tốt' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Bàn làm việc', quantity: 1, attributeValues: { material: 'Gỗ công nghiệp', color: 'Trắng', condition: 'Tốt' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Ghế văn phòng', quantity: 1, attributeValues: { material: 'Vải', color: 'Xám', condition: 'Tốt' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Bộ khăn tắm', quantity: 2, attributeValues: { brand: 'White Sonata', quantity_per_set: 2, is_consumable: 'Không' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Bộ dầu gội & sữa tắm', quantity: 1, attributeValues: { brand: 'Essentials', quantity_per_set: 1, is_consumable: 'Có' } },
+      );
+    }
+
+    // Superior rooms (501-602): thêm minibar + két sắt
+    const supRooms = createdRooms.filter(r => r.roomNumber.startsWith('5') || (r.roomNumber.startsWith('6') && r.roomNumber !== '604'));
+    for (const room of supRooms) {
+      assetsToSeed.push(
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Tivi Samsung 50 inch', quantity: 1, attributeValues: { brand: 'Samsung', model: 'UA50TU7000', warranty_months: 24, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Điều hòa Panasonic 1.5HP', quantity: 1, attributeValues: { brand: 'Panasonic', model: 'CU/CS-18TKQ', warranty_months: 24, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Két sắt', quantity: 1, attributeValues: { brand: 'Samsung', model: 'SH-1800', warranty_months: 36, condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Giường đôi cao cấp', quantity: 1, attributeValues: { material: 'Gỗ tự nhiên', color: 'Nâu đậm', condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Bàn trang điểm', quantity: 1, attributeValues: { material: 'Gỗ tự nhiên', color: 'Trắng', condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Ghế sofa', quantity: 1, attributeValues: { material: 'Da', color: 'Be', condition: 'Mới' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Bộ khăn tắm cao cấp', quantity: 4, attributeValues: { brand: "L'Occitane", quantity_per_set: 4, is_consumable: 'Không' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Bộ dầu gội L\'Occitane', quantity: 1, attributeValues: { brand: "L'Occitane", quantity_per_set: 1, is_consumable: 'Có' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Điện thoại phòng', quantity: 1, attributeValues: { brand: 'Panasonic', condition: 'Tốt' } },
+      );
+    }
+
+    // Deluxe rooms (701-802): full premium
+    const dlxRooms = createdRooms.filter(r => r.roomNumber.startsWith('7') || r.roomNumber.startsWith('8'));
+    for (const room of dlxRooms) {
+      assetsToSeed.push(
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Tivi Samsung 55 inch', quantity: 1, attributeValues: { brand: 'Samsung', model: 'UA55QN85A', warranty_months: 36, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Điều hòa Panasonic 2HP', quantity: 1, attributeValues: { brand: 'Panasonic', model: 'CU/CS-24TKQ', warranty_months: 36, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Két sắt điện tử', quantity: 1, attributeValues: { brand: 'Samsung', model: 'SH-D2000', warranty_months: 36, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Loa Bluetooth JBL', quantity: 1, attributeValues: { brand: 'JBL', model: 'Flip 6', warranty_months: 12, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Máy pha cà phê', quantity: 1, attributeValues: { brand: 'Nespresso', model: 'Vertuo', warranty_months: 24, condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Giường King cao cấp', quantity: 1, attributeValues: { material: 'Gỗ tự nhiên', color: 'Nâu sẫm', condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Bàn làm việc Executive', quantity: 1, attributeValues: { material: 'Gỗ tự nhiên', color: 'Đen', condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Ghế sofa da', quantity: 1, attributeValues: { material: 'Da', color: 'Nâu', condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Bồn tắm đứng', quantity: 1, attributeValues: { material: 'Kính', color: 'Trong', condition: 'Mới' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Bộ khăn tắm premium', quantity: 6, attributeValues: { brand: "L'Occitane", quantity_per_set: 6, is_consumable: 'Không' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Bộ mỹ phẩm L\'Occitane', quantity: 1, attributeValues: { brand: "L'Occitane", quantity_per_set: 1, is_consumable: 'Có' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Dép đi trong phòng', quantity: 2, attributeValues: { brand: 'White Sonata', quantity_per_set: 2, is_consumable: 'Có' } },
+      );
+    }
+
+    // Suite rooms (901-902): luxury
+    const steRooms = createdRooms.filter(r => r.roomNumber.startsWith('9'));
+    for (const room of steRooms) {
+      assetsToSeed.push(
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Tivi Samsung 65 inch QLED', quantity: 1, attributeValues: { brand: 'Samsung', model: 'QA65QN85A', warranty_months: 36, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Điều hòa Panasonic Inverter 2.5HP', quantity: 1, attributeValues: { brand: 'Panasonic', model: 'CU/CS-30TKQ', warranty_months: 36, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Két sắt đa năng', quantity: 1, attributeValues: { brand: 'Samsung', model: 'SH-D3000', warranty_months: 60, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Loa Bose', quantity: 1, attributeValues: { brand: 'Bose', model: 'SoundLink Flex', warranty_months: 24, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Máy pha cà phê Nespresso', quantity: 1, attributeValues: { brand: 'Nespresso', model: 'Vertuo Plus', warranty_months: 24, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'iPad điều khiển phòng', quantity: 1, attributeValues: { brand: 'Apple', model: 'iPad Mini', warranty_months: 12, condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Giường King Supreme', quantity: 1, attributeValues: { material: 'Gỗ tự nhiên', color: 'Trắng', condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Bàn tiếp khách', quantity: 1, attributeValues: { material: 'Gỗ tự nhiên', color: 'Nâu', condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Ghế sofa da cao cấp', quantity: 1, attributeValues: { material: 'Da', color: 'Kem', condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Bồn tắm spa', quantity: 1, attributeValues: { material: 'Đá tự nhiên', color: 'Trắng', condition: 'Mới' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Bộ khăn Egyptian Cotton', quantity: 8, attributeValues: { brand: "L'Occitane", quantity_per_set: 8, is_consumable: 'Không' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Bộ mỹ phẩm L\'Occitane Premium', quantity: 1, attributeValues: { brand: "L'Occitane", quantity_per_set: 1, is_consumable: 'Có' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Dép da đi trong phòng', quantity: 2, attributeValues: { brand: 'White Sonata', quantity_per_set: 2, is_consumable: 'Không' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Áo choàng tắm', quantity: 2, attributeValues: { brand: "L'Occitane", quantity_per_set: 2, is_consumable: 'Không' } },
+      );
+    }
+
+    // Family rooms (404, 604): family-friendly
+    const famRooms = createdRooms.filter(r => r.roomNumber === '404' || r.roomNumber === '604');
+    for (const room of famRooms) {
+      assetsToSeed.push(
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Tivi Samsung 50 inch', quantity: 1, attributeValues: { brand: 'Samsung', model: 'UA50TU7000', warranty_months: 24, condition: 'Mới' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Điều hòa Panasonic 2HP', quantity: 1, attributeValues: { brand: 'Panasonic', model: 'CU/CS-24TKQ', warranty_months: 24, condition: 'Tốt' } },
+        { roomId: room.id, schemaId: electronicsSchema.id, name: 'Két sắt', quantity: 1, attributeValues: { brand: 'Samsung', model: 'SH-1800', warranty_months: 36, condition: 'Tốt' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Giường đôi lớn', quantity: 1, attributeValues: { material: 'Gỗ tự nhiên', color: 'Nâu', condition: 'Tốt' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Giường tầng trẻ em', quantity: 1, attributeValues: { material: 'Gỗ công nghiệp', color: 'Trắng', condition: 'Mới' } },
+        { roomId: room.id, schemaId: furnitureSchema.id, name: 'Bàn ăn nhỏ', quantity: 1, attributeValues: { material: 'Gỗ công nghiệp', color: 'Trắng', condition: 'Tốt' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Bộ khăn tắm gia đình', quantity: 4, attributeValues: { brand: 'White Sonata', quantity_per_set: 4, is_consumable: 'Không' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Bộ dầu gội gia đình', quantity: 2, attributeValues: { brand: 'Essentials', quantity_per_set: 1, is_consumable: 'Có' } },
+        { roomId: room.id, schemaId: hygieneSchema.id, name: 'Đồ dùng trẻ em', quantity: 1, attributeValues: { brand: 'White Sonata', quantity_per_set: 1, is_consumable: 'Có' } },
+      );
+    }
+
+    // Bulk insert
+    for (const asset of assetsToSeed) {
+      await roomAssetRepo.save(roomAssetRepo.create(asset));
+    }
+    console.log(`✓ ${assetsToSeed.length} vật tư phòng (3 schemas + ${assetsToSeed.length} assets)`);
+  }
 
   // ── Services ────────────────────────────────────────────────────────────────
   const svcRepo = ds.getRepository(Service);
