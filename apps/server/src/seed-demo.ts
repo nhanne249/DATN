@@ -350,7 +350,7 @@ export async function seedDemoData(ds: DataSource, permissionService: Permission
       name: 'Vệ sinh & Tiện nghi',
       description: 'Đồ dùng vệ sinh và tiện nghi cá nhân',
       attributes: [
-        { key: 'brand', label: 'Thương hiệu', type: 'text', required: false, suggestions: ['White Sonata', 'Essentials', 'L'Occitane', 'Shiseido'] },
+        { key: 'brand', label: 'Thương hiệu', type: 'text', required: false, suggestions: ['White Sonata', 'Essentials', "L'Occitane", 'Shiseido'] },
         { key: 'quantity_per_set', label: 'SL mỗi bộ', type: 'number', required: false, suggestions: [] },
         { key: 'is_consumable', label: 'Tiêu hao', type: 'select', required: true, suggestions: ['Có', 'Không'] },
       ],
