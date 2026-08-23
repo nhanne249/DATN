@@ -4,6 +4,7 @@ import React, { useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Sidebar } from './sidebar';
 import { Header } from './header';
+import { ChatWidget } from '@/features/ai-chat/components/ChatWidget';
 import { cn } from '@/lib/utils';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useAuthStore } from '@/store/use-auth-store';
@@ -92,6 +93,7 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
                     <Header />
                     <main className="p-6">{children}</main>
                 </div>
+                <ChatWidget />
             </div>
         </TooltipProvider>
     );

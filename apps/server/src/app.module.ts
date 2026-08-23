@@ -31,6 +31,7 @@ import { DashboardModule } from './dashboard/dashboard.module';
 import { PermissionModule } from './permission/permission.module';
 import { AdminModule } from './admin/admin.module';
 import { AssetModule } from './asset/asset.module';
+import { AiChatModule } from './ai-chat/ai-chat.module';
 import { AssetSchema } from './asset/entities/asset-schema.entity';
 import { RoomAsset } from './asset/entities/room-asset.entity';
 import { PropertyAccessGuard } from './auth/guards/property-access.guard';
@@ -145,6 +146,7 @@ export const resolveTypeOrmSslConfig = (config: ConfigService) => {
     PermissionModule,
     AdminModule,
     AssetModule,
+    AiChatModule,
   ],
   controllers: [AppController],
   providers: [AppService, SeedService, PropertyAccessGuard],
