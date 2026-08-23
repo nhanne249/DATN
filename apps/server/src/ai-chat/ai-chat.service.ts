@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
 
 export interface ChatMessage {
   role: 'user' | 'assistant';
@@ -19,16 +19,16 @@ export interface ChatResponse {
 @Injectable()
 export class AiChatService {
   private readonly logger = new Logger(AiChatService.name);
-  private readonly client: Anthropic | null;
+  private readonly client: OpenAI | null;
   private readonly model: string;
 
   constructor(private readonly config: ConfigService) {
     const apiKey = this.config.get<string>('AI_API_KEY') || '';
     const baseURL = this.config.get<string>('AI_API_URL') || undefined;
-    this.model = this.config.get<string>('AI_MODEL') || 'claude-sonnet-4-20250514';
+    this.model = this.config.get<string>('AI_MODEL') || 'gpt-4o';
 
     if (apiKey) {
-      this.client = new Anthropic({ apiKey, baseURL });
+      this.client = new OpenAI({ apiKey, baseURL });
     } else {
       this.client = null;
     }
@@ -45,25 +45,30 @@ export class AiChatService {
     const systemPrompt = this.getSystemPrompt();
 
     // Build messages array (last 10 for context window)
-    const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
+      { role: 'system', content: systemPrompt },
+    ];
+
     if (request.history && request.history.length > 0) {
       const recentHistory = request.history.slice(-10);
       for (const msg of recentHistory) {
         messages.push({ role: msg.role, content: msg.content });
       }
     }
+
     messages.push({ role: 'user', content: request.message });
 
     try {
-      const response = await this.client.messages.create({
+      const response = await this.client.chat.completions.create({
         model: this.model,
-        max_tokens: 8192,
-        system: systemPrompt,
         messages,
+        max_tokens: 2048,
+        temperature: 0.7,
       });
 
-      const textBlock = response.content.find((b) => b.type === 'text');
-      const reply = textBlock?.text || 'Xin lỗi, tôi không thể trả lời lúc này.';
+      const reply =
+        response.choices?.[0]?.message?.content ||
+        'Xin lỗi, tôi không thể trả lời lúc này.';
 
       return { reply };
     } catch (error: any) {
