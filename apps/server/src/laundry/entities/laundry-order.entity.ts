@@ -64,7 +64,7 @@ export class LaundryOrder {
   notes?: string;
 
   @ApiProperty()
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   totalAmount: number;
 
   @ApiProperty({ required: false })

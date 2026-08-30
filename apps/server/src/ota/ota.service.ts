@@ -232,12 +232,12 @@ export class OtaService {
         undefined,
         'channex',
         channexBody.payload?.room_type_id,
-      ).catch(async () => {
-        // If only one channex channel exists across all properties, use it
-        const any = await this.otaChannelRepo.findOne({ where: { type: 'channex', isActive: true } });
-        if (!any) throw new BadRequestException('No active Channex channel configured');
-        return any;
-      });
+      );
+      if (!channel) {
+        throw new BadRequestException(
+          'Could not resolve Channex channel for this webhook. Ensure the channel is configured and active.',
+        );
+      }
 
       // Verify signature if present
       const requiredSig = this.isWebhookSignatureRequired();
@@ -367,14 +367,19 @@ export class OtaService {
       });
       const totalRooms = roomType?.rooms?.filter((r: any) => r.isActive !== false).length ?? 1;
 
-      // Count confirmed/checked-in bookings overlapping dateFrom–dateTo
-      const bookedCount = await this.bookingRepo.count({
-        where: {
-          propertyId: channel.propertyId,
-          status: BookingStatus.CONFIRMED,
-          checkIn: Between(new Date(dateFrom), new Date(dateTo)),
-        },
-      });
+      // Count confirmed/checked-in bookings overlapping dateFrom–dateTo for THIS room type
+      const bookedCount = await this.bookingRepo
+        .createQueryBuilder('b')
+        .innerJoin('b.rooms', 'br')
+        .innerJoin('br.room', 'room')
+        .where('b.propertyId = :propertyId', { propertyId: channel.propertyId })
+        .andWhere('room.roomTypeId = :roomTypeId', { roomTypeId: mapping.roomTypeId })
+        .andWhere('b.status IN (:...statuses)', {
+          statuses: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN],
+        })
+        .andWhere('b."checkIn" < :dateTo', { dateTo: new Date(dateTo) })
+        .andWhere('b."checkOut" > :dateFrom', { dateFrom: new Date(dateFrom) })
+        .getCount();
 
       const availability = Math.max(0, totalRooms - bookedCount);
 

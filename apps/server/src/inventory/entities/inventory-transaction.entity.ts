@@ -48,19 +48,19 @@ export class InventoryTransaction {
   type: InventoryTransactionType;
 
   @ApiProperty()
-  @Column({ type: 'float' })
+  @Column({ type: 'decimal', precision: 12, scale: 3 })
   quantity: number;
 
   @ApiProperty()
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 3, default: 0 })
   stockBefore: number;
 
   @ApiProperty()
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 3, default: 0 })
   stockAfter: number;
 
   @ApiProperty({ required: false })
-  @Column({ type: 'float', nullable: true })
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
   unitCost?: number;
 
   @ApiProperty({ required: false })

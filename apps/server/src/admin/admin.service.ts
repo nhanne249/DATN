@@ -1,6 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, In } from 'typeorm';
 import { Property } from '../property/entities/property.entity';
 import { User } from '../user/entities/user.entity';
 
@@ -22,24 +22,40 @@ export class AdminService {
       order: { createdAt: 'DESC' },
     });
 
-    // Attach manager user for each property
-    const result = await Promise.all(
-      properties.map(async (p) => {
-        const manager = await this.userRepo.findOne({
-          where: { propertyId: p.id },
+    // Batch-load managers to avoid N+1 query
+    const propertyIds = properties.map((p) => p.id);
+    const managers = propertyIds.length > 0
+      ? await this.userRepo.find({
+          where: { propertyId: In(propertyIds) },
           order: { createdAt: 'ASC' },
-          select: ['id', 'name', 'username', 'phone', 'email', 'isLocked', 'createdAt'],
-        });
-        return { ...p, manager };
-      }),
-    );
+          select: ['id', 'name', 'username', 'phone', 'email', 'isLocked', 'propertyId', 'createdAt'],
+        })
+      : [];
 
-    return result;
+    // Build a map: propertyId → first manager (by createdAt)
+    const managerMap = new Map<string, User>();
+    for (const m of managers) {
+      if (m.propertyId && !managerMap.has(m.propertyId)) {
+        managerMap.set(m.propertyId, m);
+      }
+    }
+
+    return properties.map((p) => ({
+      ...p,
+      manager: managerMap.get(p.id) || null,
+    }));
   }
 
   async approveProperty(propertyId: string) {
     const property = await this.propertyRepo.findOne({ where: { id: propertyId } });
-    if (!property) throw new Error('Property not found');
+    if (!property) throw new NotFoundException('Property not found');
+
+    // Only pending properties can be approved
+    if (property.status !== 'pending') {
+      throw new BadRequestException(
+        `Cannot approve property in "${property.status}" status. Only pending properties can be approved.`,
+      );
+    }
 
     property.status = 'active';
     await this.propertyRepo.save(property);
@@ -52,30 +68,33 @@ export class AdminService {
 
   async rejectProperty(propertyId: string) {
     const property = await this.propertyRepo.findOne({ where: { id: propertyId } });
-    if (!property) throw new Error('Property not found');
+    if (!property) throw new NotFoundException('Property not found');
 
     property.status = 'rejected';
     await this.propertyRepo.save(property);
+
+    // Lock all users of this rejected property
+    await this.userRepo.update({ propertyId }, { isLocked: true });
 
     return { success: true, status: 'rejected' };
   }
 
   async suspendProperty(propertyId: string) {
     const property = await this.propertyRepo.findOne({ where: { id: propertyId } });
-    if (!property) throw new Error('Property not found');
+    if (!property) throw new NotFoundException('Property not found');
 
     property.status = 'suspended';
     await this.propertyRepo.save(property);
 
-    // Lock all users of this property
-    await this.userRepo.update({ propertyId }, { isLocked: true });
+    // Lock all users of this property and reset failCount
+    await this.userRepo.update({ propertyId }, { isLocked: true, failCount: 0 });
 
     return { success: true, status: 'suspended' };
   }
 
   async restoreProperty(propertyId: string) {
     const property = await this.propertyRepo.findOne({ where: { id: propertyId } });
-    if (!property) throw new Error('Property not found');
+    if (!property) throw new NotFoundException('Property not found');
 
     property.status = 'active';
     await this.propertyRepo.save(property);
@@ -87,6 +106,11 @@ export class AdminService {
   }
 
   async deleteProperty(propertyId: string) {
+    const property = await this.propertyRepo.findOne({ where: { id: propertyId } });
+    if (!property) throw new NotFoundException('Property not found');
+
+    // Lock users first, then delete property
+    await this.userRepo.update({ propertyId }, { isLocked: true, propertyId: null });
     await this.propertyRepo.delete(propertyId);
     return { success: true };
   }

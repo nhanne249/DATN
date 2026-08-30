@@ -54,14 +54,16 @@ export const useAuthStore = create<AuthState>()(
       setSession: (user) => {
         const activePropertyId = user?.propertyId || null;
         const resolvedRole = user?.role;
+        // Reset allowedModules: null = full access (admin), empty array = no access until permissions load
         const allowedModules =
-          resolvedRole === 'admin' ? null : undefined;
+          resolvedRole === 'admin' ? null : [];
 
         set({
           user,
           refreshToken: null,
           activePropertyId,
-          ...(allowedModules === null ? { allowedModules: null } : {}),
+          allowedModules,
+          permissionsMap: {},
         });
       },
       setActivePropertyId: (id) => set({ activePropertyId: id }),

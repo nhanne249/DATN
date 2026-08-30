@@ -59,11 +59,11 @@ export class RoomType {
   maxInfants: number;
 
   @ApiProperty({ default: 0 })
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   basePrice: number;
 
   @ApiProperty({ required: false })
-  @Column({ type: 'float', nullable: true })
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
   weekendPrice?: number;
 
   @ApiProperty({ type: [String], default: [] })

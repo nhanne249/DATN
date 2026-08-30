@@ -34,7 +34,7 @@ export class LaundryOrderItem {
   quantity: number;
 
   @ApiProperty()
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   pricePerUnit: number;
 
   @ApiProperty({ required: false })

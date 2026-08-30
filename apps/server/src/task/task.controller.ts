@@ -45,6 +45,21 @@ export class TaskController {
     return this.taskService.findAll(propertyId);
   }
 
+  @Post('templates')
+  @AuditLog('CREATE_TASK_TEMPLATE')
+  @ApiOperation({ summary: 'Create a task template' })
+  @RequirePermission('entity.task', 'create')
+  createTemplate(@Body() templateDto: any) {
+    return this.taskService.createTemplate(templateDto);
+  }
+
+  @Get('templates')
+  @ApiOperation({ summary: 'Get all task templates' })
+  @RequirePermission('entity.task', 'view')
+  getTemplates(@Query('propertyId') propertyId: string) {
+    return this.taskService.getTemplates(propertyId);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get a task by ID' })
   @RequirePermission('entity.task', 'view')
@@ -66,20 +81,5 @@ export class TaskController {
   @RequirePermission('entity.task', 'delete')
   remove(@Param('id') id: string) {
     return this.taskService.remove(id);
-  }
-
-  @Post('templates')
-  @AuditLog('CREATE_TASK_TEMPLATE')
-  @ApiOperation({ summary: 'Create a task template' })
-  @RequirePermission('entity.task', 'create')
-  createTemplate(@Body() templateDto: any) {
-    return this.taskService.createTemplate(templateDto);
-  }
-
-  @Get('templates')
-  @ApiOperation({ summary: 'Get all task templates' })
-  @RequirePermission('entity.task', 'view')
-  getTemplates(@Query('propertyId') propertyId: string) {
-    return this.taskService.getTemplates(propertyId);
   }
 }

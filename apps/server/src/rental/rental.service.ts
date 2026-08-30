@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { Vehicle, VehicleStatus } from './entities/vehicle.entity';
@@ -8,6 +8,13 @@ import {
   CreateRentalDto,
   UpdateVehicleDto,
 } from './dto/rental.dto';
+
+// Allowed status transitions for the rental state machine
+const ALLOWED_TRANSITIONS: Record<RentalStatus, RentalStatus[]> = {
+  [RentalStatus.ACTIVE]: [RentalStatus.COMPLETED, RentalStatus.CANCELLED],
+  [RentalStatus.COMPLETED]: [],
+  [RentalStatus.CANCELLED]: [],
+};
 
 @Injectable()
 export class RentalService {
@@ -52,6 +59,12 @@ export class RentalService {
   async createRental(dto: CreateRentalDto) {
     const start = new Date(dto.startTime);
     const end = new Date(dto.endTime);
+
+    // Validate date ordering
+    if (end <= start) {
+      throw new BadRequestException('endTime must be after startTime');
+    }
+
     const days = Math.max(
       1,
       Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)),
@@ -59,6 +72,20 @@ export class RentalService {
     const totalAmount = days * dto.pricePerDay;
 
     return this.dataSource.transaction(async (manager) => {
+      // Check vehicle availability before creating rental
+      if (dto.vehicleId) {
+        const vehicle = await manager.findOne(Vehicle, {
+          where: { id: dto.vehicleId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!vehicle) throw new NotFoundException('Vehicle not found');
+        if (vehicle.status !== VehicleStatus.AVAILABLE) {
+          throw new BadRequestException(
+            `Vehicle "${vehicle.name}" is not available (current status: ${vehicle.status})`,
+          );
+        }
+      }
+
       // 1. Create Rental Record
       const rental = this.rentalRepo.create({
         ...dto,
@@ -81,6 +108,14 @@ export class RentalService {
   }
 
   async recordPickup(id: string) {
+    const rental = await this.rentalRepo.findOneBy({ id });
+    if (!rental) throw new NotFoundException('Rental not found');
+    if (rental.status !== RentalStatus.ACTIVE) {
+      throw new BadRequestException('Can only pick up active rentals');
+    }
+    if (rental.actualPickupTime) {
+      throw new BadRequestException('Rental has already been picked up');
+    }
     await this.rentalRepo.update(id, { actualPickupTime: new Date() });
     return this.rentalRepo.findOneBy({ id });
   }
@@ -88,6 +123,9 @@ export class RentalService {
   async recordReturn(id: string) {
     const rental = await this.rentalRepo.findOneBy({ id });
     if (!rental) throw new NotFoundException('Rental not found');
+    if (rental.status !== RentalStatus.ACTIVE) {
+      throw new BadRequestException('Can only return active rentals');
+    }
 
     return this.dataSource.transaction(async (manager) => {
       await manager.update(VehicleRental, id, {
@@ -108,7 +146,28 @@ export class RentalService {
     const rental = await this.rentalRepo.findOneBy({ id });
     if (!rental) throw new NotFoundException('Rental not found');
 
-    await this.rentalRepo.update(id, { status });
-    return this.rentalRepo.findOneBy({ id });
+    // Validate state machine transitions
+    const allowed = ALLOWED_TRANSITIONS[rental.status];
+    if (!allowed || !allowed.includes(status)) {
+      throw new BadRequestException(
+        `Cannot transition from "${rental.status}" to "${status}". Allowed transitions: ${allowed?.join(', ') || 'none'}`,
+      );
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      await manager.update(VehicleRental, id, { status });
+
+      // Revert vehicle status when rental is completed or cancelled
+      if (
+        (status === RentalStatus.COMPLETED || status === RentalStatus.CANCELLED) &&
+        rental.vehicleId
+      ) {
+        await manager.update(Vehicle, rental.vehicleId, {
+          status: VehicleStatus.AVAILABLE,
+        });
+      }
+
+      return this.rentalRepo.findOneBy({ id });
+    });
   }
 }

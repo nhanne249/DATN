@@ -31,9 +31,9 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
         if (!user?.role) return;
         if (user.role === 'admin') return;
         if (fetchedRef.current) return;
-        fetchedRef.current = true;
 
         permissionService.getMyPermissions().then((permsRes) => {
+            fetchedRef.current = true;
             const map: Record<string, string[]> = {};
             const modules: string[] = [];
             for (const item of permsRes.data.permissions) {
@@ -46,7 +46,10 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
             setPermissionsMap(map);
             setAllowedModules(modules);
         }).catch(() => {
-            // silently fail — use persisted modules/permissions
+            fetchedRef.current = true;
+            // Deny all modules on failure — prevents permission bypass
+            setAllowedModules([]);
+            setPermissionsMap({});
         });
     }, [hasHydrated, user, setAllowedModules, setPermissionsMap]);
 

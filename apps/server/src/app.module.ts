@@ -118,7 +118,7 @@ export const resolveTypeOrmSslConfig = (config: ConfigService) => {
           password: config.get<string>('DB_PASSWORD'),
           database: config.get<string>('DB_NAME'),
           autoLoadEntities: true,
-          synchronize: true, // Note: Set to false in production
+          synchronize: config.get<string>('NODE_ENV') !== 'production',
           ssl: resolveTypeOrmSslConfig(config),
         };
       },

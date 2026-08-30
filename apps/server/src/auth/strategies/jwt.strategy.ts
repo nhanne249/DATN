@@ -39,13 +39,18 @@ const cookieTokenExtractor = (req: {
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(config: ConfigService) {
     const secret = config.get<string>('JWT_ACCESS_SECRET');
+    if (!secret) {
+      throw new Error(
+        'JWT_ACCESS_SECRET must be configured in environment variables',
+      );
+    }
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
         ExtractJwt.fromAuthHeaderAsBearerToken(),
         cookieTokenExtractor,
       ]),
       ignoreExpiration: false,
-      secretOrKey: secret || 'access_fallback_secret',
+      secretOrKey: secret,
     });
   }
 

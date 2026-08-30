@@ -64,15 +64,15 @@ export class Booking {
   source?: string;
 
   @ApiProperty({ default: 0 })
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   totalAmount: number;
 
   @ApiProperty({ default: 0 })
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   paidAmount: number;
 
   @ApiProperty({ default: 0 })
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   remainingAmount: number;
 
   @ApiProperty({ required: false })

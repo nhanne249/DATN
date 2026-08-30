@@ -1,8 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { RoomType } from './entities/room-type.entity';
-import { Room } from './entities/room.entity';
+import { Room, RoomStatus } from './entities/room.entity';
 import { CreateRoomTypeDto } from './dto/create-room-type.dto';
 import { UpdateRoomTypeDto } from './dto/update-room-type.dto';
 import { CreateRoomDto } from './dto/create-room.dto';
@@ -45,6 +45,12 @@ export class RoomService {
 
   async removeType(id: string): Promise<void> {
     const roomType = await this.findOneType(id);
+    // Prevent deletion if rooms exist under this type (cascade would destroy booking data)
+    if (roomType.rooms && roomType.rooms.length > 0) {
+      throw new BadRequestException(
+        `Cannot delete room type "${roomType.name}" because it has ${roomType.rooms.length} room(s). Remove all rooms first.`,
+      );
+    }
     await this.roomTypeRepo.remove(roomType);
   }
 
@@ -89,6 +95,12 @@ export class RoomService {
 
   async removeRoom(id: string): Promise<void> {
     const room = await this.findOneRoom(id);
+    // Prevent deletion if room is occupied or has active bookings
+    if (room.status === RoomStatus.OCCUPIED) {
+      throw new BadRequestException(
+        'Cannot delete an occupied room. Check out guests first.',
+      );
+    }
     await this.roomRepo.remove(room);
   }
 }

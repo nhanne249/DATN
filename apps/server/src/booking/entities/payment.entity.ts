@@ -34,7 +34,7 @@ export class Payment {
   id: string;
 
   @ApiProperty()
-  @Column({ type: 'float' })
+  @Column({ type: 'decimal', precision: 12, scale: 2 })
   amount: number;
 
   @ApiProperty({ enum: PaymentMethod, default: PaymentMethod.CASH })

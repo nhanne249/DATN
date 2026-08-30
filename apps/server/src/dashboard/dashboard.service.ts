@@ -29,7 +29,7 @@ export class DashboardService {
         propertyId,
         createdAt: Between(start, end),
       },
-      relations: ['guest'],
+      relations: ['guest', 'rooms', 'rooms.room'],
     });
 
     // 2. Fetch all rooms to calculate occupancy
@@ -49,13 +49,30 @@ export class DashboardService {
       .filter((b) => b.status !== BookingStatus.CANCELLED)
       .reduce((sum, b) => sum + (Number(b.paidAmount) || 0), 0);
 
-    const totalNights = bookings.length; // Simplified
+    const totalNights = bookings
+      .filter((b) => b.status !== BookingStatus.CANCELLED)
+      .reduce((sum, b) => {
+        const nights = Math.max(
+          1,
+          Math.round(
+            (new Date(b.checkOut).getTime() - new Date(b.checkIn).getTime()) /
+              (1000 * 3600 * 24),
+          ),
+        );
+        return sum + nights;
+      }, 0);
+
+    const daysInRange = Math.max(
+      1,
+      Math.ceil((end.getTime() - start.getTime()) / (1000 * 3600 * 24)) + 1,
+    );
+    const totalRoomNights = totalRooms * daysInRange;
     const occupancyRate =
-      totalRooms > 0
-        ? Math.round((bookings.length / (totalRooms * 30)) * 100)
+      totalRoomNights > 0
+        ? Math.round((totalNights / totalRoomNights) * 100)
         : 0;
     const revPar =
-      totalRooms > 0 ? Math.round(totalRevenue / (totalRooms * 30)) : 0;
+      totalRoomNights > 0 ? Math.round(totalRevenue / totalRoomNights) : 0;
 
     // 4. Generate Chart Data
     const days = eachDayOfInterval({ start, end });
@@ -80,19 +97,27 @@ export class DashboardService {
     });
 
     // 5. Room Status Tabs & Table Data
-    // Simplified Logic: filter by status
-    const tableData = bookings.map((b) => ({
-      id: b.id,
-      code: b.bookingCode,
-      rooms: 'P.101', // Placeholder
-      guestName: b.guest?.name || 'Anonymous',
-      source: 'Direct',
-      nights: 2,
-      checkIn: b.checkIn,
-      checkOut: b.checkOut,
-      totalAmount: b.totalAmount,
-      tabs: [b.status.toLowerCase()], // maps to tabs
-    }));
+    const tableData = bookings.map((b) => {
+      const nights = Math.max(
+        1,
+        Math.round(
+          (new Date(b.checkOut).getTime() - new Date(b.checkIn).getTime()) /
+            (1000 * 3600 * 24),
+        ),
+      );
+      return {
+        id: b.id,
+        code: b.bookingCode,
+        rooms: (b as any).rooms?.[0]?.room?.roomNumber || 'N/A',
+        guestName: b.guest?.name || 'Anonymous',
+        source: b.source || 'Direct',
+        nights,
+        checkIn: b.checkIn,
+        checkOut: b.checkOut,
+        totalAmount: b.totalAmount,
+        tabs: [b.status.toLowerCase()],
+      };
+    });
 
     return {
       kpiCards: [
@@ -121,7 +146,17 @@ export class DashboardService {
         { label: 'SL Đặt phòng', value: bookings.length },
         { label: 'SL Khách', value: bookings.length },
         { label: 'Đêm phòng', value: totalNights },
-        { label: 'Tỷ lệ hủy', value: '5%' },
+        {
+          label: 'Tỷ lệ hủy',
+          value: (() => {
+            const cancelledCount = bookings.filter(
+              (b) => b.status === BookingStatus.CANCELLED,
+            ).length;
+            return bookings.length > 0
+              ? `${Math.round((cancelledCount / bookings.length) * 100)}%`
+              : '0%';
+          })(),
+        },
       ],
       chartData,
       roomStatusTabs: [

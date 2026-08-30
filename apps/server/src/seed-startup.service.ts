@@ -45,8 +45,13 @@ export class SeedService implements OnApplicationBootstrap {
 
     async onApplicationBootstrap() {
         this.logger.log('🌱 [SEED] onApplicationBootstrap triggered');
-        if (process.env.SEED_SKIP === 'true') {
-            this.logger.log('[SEED] Skipped (SEED_SKIP=true)');
+        // Only seed when explicitly enabled — never auto-seed in production
+        if (process.env.SEED_ON_START !== 'true') {
+            this.logger.log('[SEED] Skipped (SEED_ON_START is not "true")');
+            return;
+        }
+        if (process.env.NODE_ENV === 'production') {
+            this.logger.warn('[SEED] Refusing to seed in production environment');
             return;
         }
         try {

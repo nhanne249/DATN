@@ -69,11 +69,11 @@ export class MinibarTransaction {
   type: MinibarTransactionType;
 
   @ApiProperty()
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   unitPrice: number;
 
   @ApiProperty()
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   totalPrice: number;
 
   @ApiProperty({ required: false })

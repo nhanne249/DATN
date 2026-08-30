@@ -70,6 +70,13 @@ export class BookingController {
     });
   }
 
+  @Get('service-usages/:bookingId')
+  @ApiOperation({ summary: 'Get service usages by booking' })
+  @RequirePermission('entity.booking', 'view')
+  findServiceUsages(@Param('bookingId') bookingId: string) {
+    return this.bookingService.findServiceUsages(bookingId);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get a booking by ID' })
   @ApiResponse({ status: 200, type: Booking })
@@ -125,13 +132,6 @@ export class BookingController {
   @RequirePermission('entity.booking', 'update')
   cancel(@Param('id') id: string, @Body() dto: { reason?: string }) {
     return this.bookingService.cancelBooking(id, dto?.reason);
-  }
-
-  @Get('service-usages/:bookingId')
-  @ApiOperation({ summary: 'Get service usages by booking' })
-  @RequirePermission('entity.booking', 'view')
-  findServiceUsages(@Param('bookingId') bookingId: string) {
-    return this.bookingService.findServiceUsages(bookingId);
   }
 
   @Patch('service-usages/:id')

@@ -71,8 +71,13 @@ export class MediaService {
 
   async deleteFile(fileName: string, userId: string): Promise<void> {
     const filePath = path.join(this.uploadPath, fileName);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+    // Prevent path traversal: ensure resolved path is still within uploadPath
+    const resolved = path.resolve(filePath);
+    if (!resolved.startsWith(path.resolve(this.uploadPath))) {
+      throw new Error('Invalid filename: path traversal detected');
+    }
+    if (fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
 
       await this.auditLogService.log({
         userId,

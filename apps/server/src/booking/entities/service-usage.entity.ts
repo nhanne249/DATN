@@ -22,11 +22,11 @@ export class ServiceUsage {
   quantity: number;
 
   @ApiProperty()
-  @Column({ type: 'float' })
+  @Column({ type: 'decimal', precision: 12, scale: 2 })
   unitPrice: number;
 
   @ApiProperty()
-  @Column({ type: 'float' })
+  @Column({ type: 'decimal', precision: 12, scale: 2 })
   amount: number;
 
   @ApiProperty()

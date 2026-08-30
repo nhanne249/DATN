@@ -42,15 +42,15 @@ export class InventoryItem {
   category: string;
 
   @ApiProperty()
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 3, default: 0 })
   currentStock: number;
 
   @ApiProperty()
-  @Column({ type: 'float', default: 0 })
+  @Column({ type: 'decimal', precision: 12, scale: 3, default: 0 })
   minStock: number;
 
   @ApiProperty({ required: false })
-  @Column({ type: 'float', nullable: true })
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
   unitCost?: number;
 
   @ApiProperty()
