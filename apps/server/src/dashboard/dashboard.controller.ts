@@ -1,4 +1,10 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Controller,
+  Get,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { DashboardService } from './dashboard.service';
 import {
   ApiBearerAuth,
@@ -13,6 +19,7 @@ import { PermissionGuard } from '../auth/guards/permission.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { RequirePermission } from '../auth/decorators/require-permission.decorator';
 import { STAFF_ROLES } from '../auth/constants/role-groups.constant';
+import { parseRangeEnd, parseRangeStart } from '../common/utils/date.util';
 
 @ApiTags('Dashboard')
 @Controller('dashboard')
@@ -33,10 +40,12 @@ export class DashboardController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
   ) {
-    return this.dashboardService.getSummary(
-      propertyId,
-      startDate ? new Date(startDate) : undefined,
-      endDate ? new Date(endDate) : undefined,
-    );
+    const start = parseRangeStart(startDate);
+    const end = parseRangeEnd(endDate);
+    if ((startDate && !start) || (endDate && !end)) {
+      throw new BadRequestException('startDate/endDate must be valid dates');
+    }
+    // The service widens both bounds to whole Vietnam days
+    return this.dashboardService.getSummary(propertyId, start, end);
   }
 }

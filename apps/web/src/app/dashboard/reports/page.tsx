@@ -22,6 +22,31 @@ import { useAuthStore } from '@/store/use-auth-store';
 import { useMonthlyReport, useReportSummary } from '@/features/bookings/hooks/use-reports';
 import { reportService } from '@/features/bookings/services/report.service';
 
+// Declared at module scope so recharts doesn't remount it on every render.
+const CustomTooltip = ({ active, payload, label }: any) => {
+    if (active && payload && payload.length) {
+        return (
+            <div className="bg-gray-50 border border-gray-200 p-3 rounded-lg shadow-xl text-sm">
+                <p className="font-medium text-gray-800 mb-2">{label}</p>
+                {payload.map((entry: any, index: number) => (
+                    <div key={index} className="flex items-center gap-2 mb-1">
+                        <div className="w-2 h-2 rounded-full" style={{ backgroundColor: entry.color }} />
+                        <span className="text-gray-500">{entry.name}:</span>
+                        <span className="font-semibold text-gray-800">
+                            {entry.name.includes('%') || entry.name.includes('Lấp đầy')
+                                ? `${entry.value}%`
+                                : entry.name.includes('ADR') || entry.name.includes('RevPAR')
+                                    ? `${entry.value}k`
+                                    : `${entry.value}tr`}
+                        </span>
+                    </div>
+                ))}
+            </div>
+        );
+    }
+    return null;
+};
+
 export default function ReportsPage() {
     const { activePropertyId: propertyId } = useAuthStore();
     const [dateRange, setDateRange] = useState('this_month');
@@ -153,29 +178,6 @@ export default function ReportsPage() {
         }
     };
 
-    const CustomTooltip = ({ active, payload, label }: any) => {
-        if (active && payload && payload.length) {
-            return (
-                <div className="bg-gray-50 border border-gray-200 p-3 rounded-lg shadow-xl text-sm">
-                    <p className="font-medium text-gray-800 mb-2">{label}</p>
-                    {payload.map((entry: any, index: number) => (
-                        <div key={index} className="flex items-center gap-2 mb-1">
-                            <div className="w-2 h-2 rounded-full" style={{ backgroundColor: entry.color }} />
-                            <span className="text-gray-500">{entry.name}:</span>
-                            <span className="font-semibold text-gray-800">
-                                {entry.name.includes('%') || entry.name.includes('Lấp đầy')
-                                    ? `${entry.value}%`
-                                    : entry.name.includes('ADR') || entry.name.includes('RevPAR')
-                                        ? `${entry.value}k`
-                                        : `${entry.value}tr`}
-                            </span>
-                        </div>
-                    ))}
-                </div>
-            );
-        }
-        return null;
-    };
 
     return (
         <div className="flex-1 space-y-6 p-8 pt-6">

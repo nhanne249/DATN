@@ -1,7 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Guest } from './entities/guest.entity';
+import { Booking } from '../booking/entities/booking.entity';
 import { CreateGuestDto } from './dto/create-guest.dto';
 import { UpdateGuestDto } from './dto/update-guest.dto';
 
@@ -22,20 +27,34 @@ export class GuestService {
     return await this.repo.find({ where });
   }
 
-  async findOne(id: string): Promise<Guest> {
-    const guest = await this.repo.findOne({ where: { id } });
+  async findOne(id: string, propertyId?: string): Promise<Guest> {
+    const guest = await this.repo.findOne({
+      where: { id, ...(propertyId ? { propertyId } : {}) },
+    });
     if (!guest) throw new NotFoundException('Guest not found');
     return guest;
   }
 
-  async update(id: string, dto: UpdateGuestDto): Promise<Guest> {
-    const guest = await this.findOne(id);
+  async update(
+    id: string,
+    dto: UpdateGuestDto,
+    propertyId?: string,
+  ): Promise<Guest> {
+    const guest = await this.findOne(id, propertyId);
     Object.assign(guest, dto);
     return await this.repo.save(guest);
   }
 
-  async remove(id: string): Promise<void> {
-    const guest = await this.findOne(id);
+  async remove(id: string, propertyId?: string): Promise<void> {
+    const guest = await this.findOne(id, propertyId);
+    const bookings = await this.repo.manager.count(Booking, {
+      where: { guestId: guest.id },
+    });
+    if (bookings > 0) {
+      throw new BadRequestException(
+        `Cannot delete guest "${guest.name}" because they have ${bookings} booking(s). Bookings and payments are kept as history.`,
+      );
+    }
     await this.repo.remove(guest);
   }
 }

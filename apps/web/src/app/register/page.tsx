@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { authService } from '@/features/auth/services/auth.service';
 import { useAuthStore } from '@/store/use-auth-store';
 import { getDefaultPathForRole } from '@/lib/route-access';
+import { getErrorMessage } from '@/lib/errors';
 import { toast } from 'sonner';
 
 
@@ -39,7 +40,8 @@ type FieldErrors = {
 
 export default function RegisterPage() {
   const router = useRouter();
-  const { user, hasHydrated, setSession, setAllowedModules } = useAuthStore();
+  const { user, hasHydrated } = useAuthStore();
+  const [pendingMessage, setPendingMessage] = useState<string | null>(null);
   const [hotelName, setHotelName] = useState('');
   const [hotelSlug, setHotelSlug] = useState('');
   const [ownerName, setOwnerName] = useState('');
@@ -99,16 +101,15 @@ export default function RegisterPage() {
       });
       const payload = response.data;
 
-      // refreshToken is now stored in httpOnly cookie by the backend
-      setSession(payload.user || null);
-      // Register always creates a hotel_owner — grant full access
-      setAllowedModules(null);
-      toast.success(`Đăng ký khách sạn "${hotelName}" thành công! Chào mừng bạn.`);
-      router.replace(getDefaultPathForRole(payload.user?.role));
-    } catch (error: any) {
-      const raw = error?.response?.data?.message || error?.message || 'Đăng ký thất bại';
-      const message = Array.isArray(raw) ? raw[0] : raw;
-      toast.error(typeof message === 'string' ? message : 'Đăng ký thất bại');
+      // Registration does not log in: the hotel stays pending until an administrator approves it.
+      const message =
+        payload?.message ||
+        `Đăng ký khách sạn "${hotelName.trim()}" thành công. Tài khoản đang chờ quản trị viên phê duyệt.`;
+      setPendingMessage(message);
+      setPassword('');
+      toast.success(payload?.waitingApproval === false ? 'Đăng ký thành công' : 'Đăng ký thành công, đang chờ phê duyệt');
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, 'Đăng ký thất bại'));
     } finally {
       setIsSubmitting(false);
     }
@@ -137,6 +138,24 @@ export default function RegisterPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {pendingMessage ? (
+            <div className="space-y-5 text-center">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-5">
+                <p className="text-base font-semibold text-emerald-300">Đã gửi yêu cầu đăng ký</p>
+                <p className="mt-2 text-sm text-gray-300">{pendingMessage}</p>
+                <p className="mt-3 text-xs text-gray-400">
+                  Bạn có thể đăng nhập bằng định danh <span className="font-mono text-gray-200">{hotelSlug.trim().toLowerCase()}</span> sau khi được phê duyệt.
+                </p>
+              </div>
+              <Button
+                type="button"
+                onClick={() => router.push('/login')}
+                className="w-full h-12 bg-gradient-to-r from-pink-600 to-purple-600 hover:from-pink-500 hover:to-purple-500 text-white font-semibold rounded-lg"
+              >
+                Về trang đăng nhập
+              </Button>
+            </div>
+          ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             {/* Thông tin khách sạn */}
             <div className="border border-white/10 rounded-xl p-4 space-y-4 bg-white/5">
@@ -255,6 +274,7 @@ export default function RegisterPage() {
               </span>
             </Button>
           </form>
+          )}
         </CardContent>
         <CardFooter className="flex flex-col items-center justify-center pb-8 border-t border-white/5 pt-6 mt-2">
           <p className="text-gray-500 text-sm">

@@ -10,13 +10,25 @@ import { ApiResponseDto } from './common/dto/api-response.dto';
 import { ConfigService } from '@nestjs/config';
 import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
+import { NestExpressApplication } from '@nestjs/platform-express';
+import type { NextFunction, Request, Response } from 'express';
+
+const parseTrustProxy = (value: string): boolean | number | string => {
+  if (/^\d+$/.test(value)) return Number(value);
+  if (value === 'true' || value === 'false') return value === 'true';
+  return value; // e.g. 'loopback' or a comma separated list of subnets
+};
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  // rawBody: OTA webhook signatures are verified against the exact request bytes
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
   app.setGlobalPrefix('api');
   app.use(cookieParser());  // Enable req.cookies parsing (needed for httpOnly refresh token)
 
   const configService = app.get(ConfigService);
+
+  // Behind a load balancer / the Next.js proxy, so req.ip (used by rate limiting) is the client IP
+  app.set('trust proxy', parseTrustProxy(configService.get<string>('TRUST_PROXY', '1')));
 
   // CORS configuration
   const rawOrigins = configService.get<string>('CORS_ORIGINS', '');
@@ -72,6 +84,30 @@ async function bootstrap() {
     allowedHeaders: 'Content-Type, Accept, Authorization, X-Requested-With',
   });
 
+  // CSRF protection. Auth uses cookies, and a disallowed CORS origin only hides the response —
+  // the request itself still runs. Browsers always send Origin on cross-site unsafe requests;
+  // requests without one (server-to-server, OTA webhooks, curl) can't be CSRF and pass through.
+  const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
+  const isSameHost = (origin: string, req: Request) => {
+    const forwardedHost = req.headers['x-forwarded-host'];
+    const host = (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost)?.split(',')[0].trim()
+      || req.headers.host;
+    try {
+      return !!host && new URL(origin).host === host;
+    } catch {
+      return false;
+    }
+  };
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (!origin || safeMethods.has(req.method) || isAllowedOrigin(origin) || isSameHost(origin, req)) {
+      next();
+      return;
+    }
+    console.warn('Blocked cross-origin request from:', origin);
+    res.status(403).json({ error: true, message: 'Origin not allowed', data: null });
+  });
+
   // Global validation pipe
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
 
@@ -82,34 +118,38 @@ async function bootstrap() {
   );
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  // Swagger configuration
-  const swaggerTitle = configService.get<string>('SWAGGER_TITLE', 'API');
-  const swaggerDesc = configService.get<string>(
-    'SWAGGER_DESCRIPTION',
-    'API Documentation',
-  );
-  const swaggerVersion = configService.get<string>('SWAGGER_VERSION', '1.0');
+  // Swagger configuration (SWAGGER_ENABLED=false hides the API docs, e.g. on a public deployment)
+  if (configService.get<string>('SWAGGER_ENABLED', 'true') !== 'false') {
+    const swaggerTitle = configService.get<string>('SWAGGER_TITLE', 'API');
+    const swaggerDesc = configService.get<string>(
+      'SWAGGER_DESCRIPTION',
+      'API Documentation',
+    );
+    const swaggerVersion = configService.get<string>('SWAGGER_VERSION', '1.0');
 
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle(swaggerTitle)
-    .setDescription(swaggerDesc)
-    .setVersion(swaggerVersion)
-    .addBearerAuth()
-    .build();
-  const document = SwaggerModule.createDocument(app, swaggerConfig, {
-    extraModels: [ApiResponseDto],
-  });
-  // Serve Swagger at root (no prefix). Note: This will override any existing GET '/' route.
-  const swaggerPath = '';
-  SwaggerModule.setup(swaggerPath, app, document, {
-    swaggerOptions: { persistAuthorization: true },
-  });
+    const swaggerConfig = new DocumentBuilder()
+      .setTitle(swaggerTitle)
+      .setDescription(swaggerDesc)
+      .setVersion(swaggerVersion)
+      .addBearerAuth()
+      .build();
+    const document = SwaggerModule.createDocument(app, swaggerConfig, {
+      extraModels: [ApiResponseDto],
+    });
+    // Serve Swagger at root (no prefix). Note: This will override any existing GET '/' route.
+    const swaggerPath = '';
+    SwaggerModule.setup(swaggerPath, app, document, {
+      swaggerOptions: { persistAuthorization: true },
+    });
+  }
 
   const port = configService.get<number>('PORT') || 3000;
   await app.listen(port);
   // Optional: log the URL for convenience
   console.log(`Server running on http://localhost:${port}`);
-  console.log(`Swagger docs available at http://localhost:${port}/`);
+  if (configService.get<string>('SWAGGER_ENABLED', 'true') !== 'false') {
+    console.log(`Swagger docs available at http://localhost:${port}/`);
+  }
 }
 bootstrap().catch((err) => {
   console.error('Failed to bootstrap application', err);

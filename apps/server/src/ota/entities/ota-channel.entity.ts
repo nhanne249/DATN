@@ -7,12 +7,14 @@ import {
   ManyToOne,
   OneToMany,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { Property } from '../../property/entities/property.entity';
 import { OtaMapping } from './ota-mapping.entity';
 import { SyncLog } from './sync-log.entity';
 
 @Entity('ota_channels')
+@Index(['propertyId'])
 export class OtaChannel {
   @PrimaryGeneratedColumn('uuid')
   id: string;

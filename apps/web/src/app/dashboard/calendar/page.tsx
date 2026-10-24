@@ -3,8 +3,9 @@ import { useState, useEffect, useMemo } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, Filter, Layers, Plus } from 'lucide-react';
-import { format, addDays, subDays, startOfDay, differenceInDays, isSameDay } from 'date-fns';
+import { format, addDays, subDays, startOfDay, differenceInCalendarDays, isSameDay } from 'date-fns';
 import { vi } from 'date-fns/locale';
+import { useQueryClient } from '@tanstack/react-query';
 import { BookingModal } from '@/features/bookings/components/BookingModal';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -12,13 +13,24 @@ import { Calendar } from '@/components/ui/calendar';
 import { useAuthStore } from '@/store/use-auth-store';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { useBookings, useBookingMutation } from '@/features/bookings/hooks/use-bookings';
+import { useBookings, useBooking, useBookingMutation, invalidateBookingQueries } from '@/features/bookings/hooks/use-bookings';
 import { useRoomTypes } from '@/features/rooms/hooks/use-rooms';
 import { useServices } from '@/features/bookings/hooks/use-services';
-import { bookingService } from '@/features/bookings/services/booking.service';
+import { useProperty } from '@/features/settings/hooks/use-settings';
+import {
+    bookingService,
+    Booking,
+    BookingServiceUsage,
+    getBookingBill,
+    PaymentMethod,
+    PAYMENT_METHOD_OPTIONS,
+    UpdateBookingDto,
+} from '@/features/bookings/services/booking.service';
 import { settingsService } from '@/features/settings/services/settings.service';
+import { toNumber, sumBy, formatMoney } from '@/lib/format';
+import { escapeHtml, printHtmlInSandbox } from '@/lib/html';
+import { getErrorMessage } from '@/lib/errors';
 import { toast } from 'sonner';
-import { Skeleton } from '@/components/ui/skeleton';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -30,28 +42,67 @@ import {
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
+type BookingStatus = Booking['status'];
+
+interface EditBookingData {
+    checkIn: string;
+    checkOut: string;
+    status: BookingStatus;
+    roomId: string;
+}
+
+const DATETIME_LOCAL = "yyyy-MM-dd'T'HH:mm";
+
+const PAYMENT_STATUS_LABEL: Record<string, string> = {
+    UNPAID: 'Chưa thanh toán',
+    PENDING: 'Chưa thanh toán',
+    PARTIAL: 'Một phần',
+    PAID: 'Đã thanh toán',
+    REFUNDED: 'Hoàn tiền',
+};
+
+const getAssignedRoomId = (booking?: Booking | null): string =>
+    booking?.bookingRooms?.find((br) => br.roomId)?.roomId || '';
+
+const getRoomLabel = (booking?: Booking | null): string => {
+    const rooms = booking?.bookingRooms || [];
+    const numbers = rooms.map((br) => br.room?.roomNumber).filter(Boolean);
+    if (numbers.length) return numbers.join(', ');
+    const types = rooms.map((br) => br.roomType?.name).filter(Boolean);
+    if (types.length) return `${types.join(', ')} (chưa xếp phòng)`;
+    return 'Chưa xếp phòng';
+};
+
+const getNights = (booking: Pick<Booking, 'checkIn' | 'checkOut'>): number =>
+    Math.max(1, differenceInCalendarDays(new Date(booking.checkOut), new Date(booking.checkIn)));
+
 export default function CalendarPage() {
     const { activePropertyId: propertyId } = useAuthStore();
+    const queryClient = useQueryClient();
     const [startDate, setStartDate] = useState(startOfDay(new Date()));
     const daysToShow = 14;
     const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
 
+    // Visible window as calendar days; the server treats 'yyyy-MM-dd' as the whole Vietnam day
+    // and returns every booking overlapping the range (no limit).
+    const range = useMemo(() => ({
+        startDate: format(startDate, 'yyyy-MM-dd'),
+        endDate: format(addDays(startDate, daysToShow - 1), 'yyyy-MM-dd'),
+    }), [startDate]);
+
     // Hooks
     const { data: roomTypesRaw = [], isLoading: loadingTypes } = useRoomTypes(propertyId || '');
-    const { data: bookingsRaw = [], isLoading: loadingBookings } = useBookings(propertyId || '', {
-        startDate: startDate.toISOString(),
-        endDate: addDays(startDate, daysToShow).toISOString(),
-        limit: 100
-    });
+    const { data: bookingsRaw = [], isLoading: loadingBookings } = useBookings(propertyId || '', range);
     const { data: availableServices = [] } = useServices(propertyId || '');
-    const { updateBooking } = useBookingMutation();
+    const { data: property } = useProperty(propertyId || '');
+    const { updateBooking, addPayment, cancelBooking, createTask, isUpdating, isAddingPayment } = useBookingMutation();
 
     // Local computed state for legacy compatibility
     const roomTypes = useMemo(() => {
         const virtualRooms: any[] = [];
         const bookings = Array.isArray(bookingsRaw) ? bookingsRaw : [];
-        
-        bookings.forEach((b: any) => {
+
+        bookings.forEach((b) => {
             if (!b.bookingRooms?.length) {
                 const vRoomId = `unassigned_${b.id}`;
                 virtualRooms.push({
@@ -76,13 +127,13 @@ export default function CalendarPage() {
 
     const bookings = useMemo(() => {
         const arrBookings = Array.isArray(bookingsRaw) ? bookingsRaw : [];
-        return arrBookings.map((b: any) => {
+        return arrBookings.map((b) => {
             const hasNoRoom = !b.bookingRooms?.length;
             if (hasNoRoom) {
                 return { ...b, bookingRooms: [{ roomId: `unassigned_${b.id}` }] };
             }
             // Remap any booking-room without an assigned roomId to the virtual slot
-            const newBookingRooms = b.bookingRooms.map((br: any) =>
+            const newBookingRooms = (b.bookingRooms || []).map((br) =>
                 br.roomId ? br : { ...br, roomId: `unassigned_${b.id}` }
             );
             return { ...b, bookingRooms: newBookingRooms };
@@ -99,16 +150,53 @@ export default function CalendarPage() {
     // Modal State
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [modalData, setModalData] = useState<any>(null);
-    const [selectedBooking, setSelectedBooking] = useState<any>(null);
-    const [editBookingData, setEditBookingData] = useState<any>({});
+    const [selectedBookingId, setSelectedBookingId] = useState<string | null>(null);
+    const [editBookingData, setEditBookingData] = useState<EditBookingData>({ checkIn: '', checkOut: '', status: 'PENDING', roomId: '' });
     const [isEditingBooking, setIsEditingBooking] = useState(false);
 
+    // Full booking details (service usages with service names, payments, paid/remaining).
+    // Keyed by booking id, so a slow response for booking A can never show up under booking B.
+    const { data: bookingDetail } = useBooking(selectedBookingId || '');
+    const bookingSummary = useMemo(
+        () => (selectedBookingId ? bookingsRaw.find((b) => b.id === selectedBookingId) : undefined),
+        [bookingsRaw, selectedBookingId],
+    );
+    const selectedBooking: Booking | undefined =
+        bookingDetail && bookingDetail.id === selectedBookingId ? bookingDetail : bookingSummary;
+    const detailReady = !!bookingDetail && bookingDetail.id === selectedBookingId;
+    const bookingServices: BookingServiceUsage[] = detailReady ? bookingDetail.serviceUsages || [] : [];
+
+    // Payment dialog State
+    const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
+    const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
+
     // Services State
-    const [bookingServices, setBookingServices] = useState<any[]>([]);
     const [newService, setNewService] = useState({ serviceId: '', quantity: 1, unitPrice: 0, customName: '' });
-    const [serviceToRemove, setServiceToRemove] = useState<{ id: string; amount: number } | null>(null);
+    const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
+    const [serviceToRemove, setServiceToRemove] = useState<{ id: string } | null>(null);
+    const [serviceBusy, setServiceBusy] = useState(false);
     const [showCancelDialog, setShowCancelDialog] = useState(false);
     const [cancelReason, setCancelReason] = useState('');
+
+    // Money figures (always coerced — decimals may arrive as strings). The server totalAmount
+    // already includes services and minibar / laundry / rental charges: never add them on top.
+    const bill = getBookingBill(selectedBooking);
+    const totalAmount = bill.totalAmount;
+    const servicesTotal = bill.serviceCharges;
+    const roomTotal = bill.roomCharge;
+    const paidAmount = selectedBooking
+        ? (selectedBooking.paidAmount !== undefined && selectedBooking.paidAmount !== null
+            ? toNumber(selectedBooking.paidAmount)
+            : sumBy(selectedBooking.payments, (p) => p.amount))
+        : 0;
+    const remainingAmount = selectedBooking
+        ? (selectedBooking.remainingAmount !== undefined && selectedBooking.remainingAmount !== null
+            ? toNumber(selectedBooking.remainingAmount)
+            : Math.max(0, totalAmount - paidAmount))
+        : 0;
+    const canCollectPayment = !!selectedBooking
+        && remainingAmount > 0
+        && !['CANCELLED', 'NO_SHOW'].includes(selectedBooking.status);
 
     // Compute date range
     const dates = useMemo(() => {
@@ -171,11 +259,6 @@ export default function CalendarPage() {
         }
     };
 
-    const refreshData = () => {
-        // Query invalidation will handle this automatically when using hooks,
-        // but for legacy callers, we can just trigger a re-fetch if needed.
-    }
-
     const getStatusColor = (status: string) => {
         switch (status) {
             case 'PENDING': return 'bg-blue-500/20 border-blue-500/30 text-blue-600';
@@ -192,79 +275,114 @@ export default function CalendarPage() {
     const handleNext = () => setStartDate(addDays(startDate, 7));
     const handleToday = () => setStartDate(startOfDay(new Date()));
 
-    const handleSelectBooking = (booking: any) => {
+    const handleSelectBooking = (bookingId: string) => {
+        const booking = bookingsRaw.find((b) => b.id === bookingId);
+        if (!booking) return;
         setIsEditingBooking(false);
-        const bookingDate = new Date(booking.checkIn);
+        setQuantityDrafts({});
+        setNewService({ serviceId: '', quantity: 1, unitPrice: 0, customName: '' });
         setEditBookingData({
-            checkIn: format(bookingDate, "yyyy-MM-dd'T'HH:mm"),
-            checkOut: format(new Date(booking.checkOut), "yyyy-MM-dd'T'HH:mm"),
+            checkIn: format(new Date(booking.checkIn), DATETIME_LOCAL),
+            checkOut: format(new Date(booking.checkOut), DATETIME_LOCAL),
             status: booking.status,
-            paymentStatus: booking.paymentStatus,
-            totalAmount: booking.totalAmount,
-            roomId: booking.bookingRooms?.[0]?.roomId || ''
+            roomId: getAssignedRoomId(booking),
         });
-
-        // Use standardized service
-        bookingService.getServiceUsages(booking.id)
-            .then((res: any) => {
-                setBookingServices(Array.isArray(res.data) ? res.data : []);
-            })
-            .catch(console.error);
-        setSelectedBooking(booking);
+        setSelectedBookingId(booking.id);
     };
 
-    const { cancelBooking, createTask } = useBookingMutation();
+    const closeBookingDetails = () => {
+        setSelectedBookingId(null);
+        setIsEditingBooking(false);
+        setQuantityDrafts({});
+    };
 
-    const handleSaveBookingEdit = async (actionStatus?: string, actionPayment?: string) => {
+    /** Save only the fields PATCH /bookings/:id accepts, and only those that changed. */
+    const handleSaveBookingEdit = async () => {
+        if (!selectedBooking) return;
+
+        const data: UpdateBookingDto = {};
+        if (editBookingData.status !== selectedBooking.status) {
+            data.status = editBookingData.status;
+        }
+
+        const originalCheckIn = format(new Date(selectedBooking.checkIn), DATETIME_LOCAL);
+        const originalCheckOut = format(new Date(selectedBooking.checkOut), DATETIME_LOCAL);
+        if (!editBookingData.checkIn || !editBookingData.checkOut) {
+            toast.error('Vui lòng nhập thời gian nhận và trả phòng');
+            return;
+        }
+        if (new Date(editBookingData.checkOut) <= new Date(editBookingData.checkIn)) {
+            toast.error('Thời gian trả phòng phải sau thời gian nhận phòng');
+            return;
+        }
+        if (editBookingData.checkIn !== originalCheckIn) {
+            data.checkIn = new Date(editBookingData.checkIn).toISOString();
+        }
+        if (editBookingData.checkOut !== originalCheckOut) {
+            data.checkOut = new Date(editBookingData.checkOut).toISOString();
+        }
+
+        const originalRoomId = getAssignedRoomId(selectedBooking);
+        if (editBookingData.roomId && editBookingData.roomId !== originalRoomId) {
+            data.roomId = editBookingData.roomId;
+            const bookingRoomId = selectedBooking.bookingRooms?.[0]?.id;
+            if (bookingRoomId) data.bookingRoomId = bookingRoomId;
+        }
+
+        if (Object.keys(data).length === 0) {
+            toast.info('Không có thay đổi nào để lưu');
+            setIsEditingBooking(false);
+            return;
+        }
+
         try {
-            const payload: any = {
-                status: actionStatus || editBookingData.status,
-                paymentStatus: actionPayment || editBookingData.paymentStatus,
-                checkIn: new Date(editBookingData.checkIn).toISOString(),
-                checkOut: new Date(editBookingData.checkOut).toISOString(),
-                totalAmount: Number(editBookingData.totalAmount)
-            };
+            await updateBooking({ id: selectedBooking.id, data });
+            setIsEditingBooking(false);
+        } catch {
+            // the mutation shows the server's error message
+        }
+    };
 
-            if (editBookingData.roomId) {
-                payload.roomId = editBookingData.roomId;
-            }
-
-            await updateBooking({ id: selectedBooking.id, data: payload });
-            setSelectedBooking(null);
-        } catch (error) {
-            console.error(error);
+    const handleCheckIn = async () => {
+        if (!selectedBooking) return;
+        try {
+            await updateBooking({ id: selectedBooking.id, data: { status: 'CHECKED_IN' }, successMessage: 'Khách đã nhận phòng' });
+            setEditBookingData((prev) => ({ ...prev, status: 'CHECKED_IN' }));
+        } catch {
+            // the mutation shows the server's error message
         }
     };
 
     const handleCheckout = async () => {
         if (!selectedBooking) return;
-
         try {
-            const now = new Date();
-            const checkInDate = new Date(selectedBooking.checkIn);
+            // Early/late checkout: the server re-prices the booking by the actual nights.
+            await updateBooking({
+                id: selectedBooking.id,
+                data: { status: 'CHECKED_OUT', checkOut: new Date().toISOString() },
+                successMessage: 'Khách đã trả phòng, hệ thống đã tính lại tiền phòng theo số đêm thực tế',
+            });
+            closeBookingDetails();
+        } catch {
+            // the mutation shows the server's error message
+        }
+    };
 
-            let calcNights = Math.ceil((now.getTime() - checkInDate.getTime()) / (1000 * 3600 * 24));
-            calcNights = Math.max(1, calcNights);
-
-            const origCheckOut = new Date(selectedBooking.checkOut);
-            const origNights = Math.max(1, differenceInDays(origCheckOut, checkInDate));
-            const servicesSum = bookingServices.reduce((a: number, b: any) => a + (b.amount || 0), 0);
-            const origRoomTotal = Math.max(0, Number(selectedBooking.totalAmount || 0) - servicesSum);
-            const roomRate = origRoomTotal / origNights;
-
-            const newTotal = (roomRate * calcNights) + servicesSum;
-
-            const payload = {
-                status: 'CHECKED_OUT',
-                checkOut: now.toISOString(),
-                totalAmount: newTotal
-            };
-
-            await updateBooking({ id: selectedBooking.id, data: payload });
-            setSelectedBooking(null);
-            toast.info(`Hệ thống chốt số đêm thực tế là ${calcNights} đêm.`);
-        } catch (error) {
-            console.error(error);
+    const handleConfirmPayment = async () => {
+        if (!selectedBooking || remainingAmount <= 0) return;
+        try {
+            await addPayment({
+                bookingId: selectedBooking.id,
+                data: {
+                    // server accepts at most 2 decimals
+                    amount: Math.round(remainingAmount * 100) / 100,
+                    paymentMethod,
+                    notes: `Thu tiền còn lại đơn ${selectedBooking.code || selectedBooking.bookingCode}`,
+                },
+            });
+            setPaymentDialogOpen(false);
+        } catch {
+            // the mutation shows the server's error message
         }
     };
 
@@ -279,9 +397,9 @@ export default function CalendarPage() {
         try {
             await cancelBooking({ id: selectedBooking.id, reason: cancelReason || 'Không có lý do' });
             setShowCancelDialog(false);
-            setSelectedBooking(null);
-        } catch (error) {
-            console.error(error);
+            closeBookingDetails();
+        } catch {
+            // the mutation shows the server's error message
         }
     };
 
@@ -352,155 +470,190 @@ export default function CalendarPage() {
     };
 
     const handlePrint = async (type: string) => {
+        if (!selectedBooking || !detailReady) {
+            toast.error('Đang tải chi tiết đặt phòng, vui lòng thử lại');
+            return;
+        }
+        const booking = selectedBooking;
+
+        let content = getDefaultTemplate(type);
         try {
             const res = await settingsService.getPrintTemplate(type, propertyId || '');
-            let content = getDefaultTemplate(type);
-
-            if (res.status === 200 && res.data && res.data.content) {
+            if (res.status === 200 && res.data && typeof res.data.content === 'string' && res.data.content.trim()) {
                 content = res.data.content;
             }
+        } catch {
+            // No custom template for this property — fall back to the default one.
+        }
 
-            const today = new Date();
-            const formatVND = (val: number) => val.toLocaleString('vi-VN');
-
-            content = content.replace(/{{printDate}}/g, format(today, 'dd/MM/yyyy HH:mm'));
-            content = content.replace(/{{propertyName}}/g, "GoHost Clone System");
-            content = content.replace(/{{propertyPhone}}/g, "0123.456.789");
-            content = content.replace(/{{propertyAddress}}/g, "Hanoi, Vietnam");
-
-            content = content.replace(/{{guestName}}/g, selectedBooking.guest?.name || 'Khách vãng lai');
-            content = content.replace(/{{guestPhone}}/g, selectedBooking.guest?.phone || '...');
-            content = content.replace(/{{bookingCode}}/g, selectedBooking.code);
-
-            const roomName = selectedBooking.room?.roomNumber || '...';
-            content = content.replace(/{{roomName}}/g, roomName);
-            content = content.replace(/{{checkInDate}}/g, format(new Date(selectedBooking.checkIn), 'dd/MM/yyyy'));
-            content = content.replace(/{{checkInTime}}/g, format(new Date(selectedBooking.checkIn), 'HH:mm'));
-            content = content.replace(/{{checkOutDate}}/g, format(new Date(selectedBooking.checkOut), 'dd/MM/yyyy'));
-            content = content.replace(/{{checkOutTime}}/g, format(new Date(selectedBooking.checkOut), 'HH:mm'));
-
-            const nights = Math.max(1, differenceInDays(new Date(selectedBooking.checkOut), new Date(selectedBooking.checkIn)));
-            content = content.replace(/{{nights}}/g, nights.toString());
-
-            const roomTotal = Math.max(0, Number(selectedBooking.totalAmount || 0) - bookingServices.reduce((a, b) => a + b.amount, 0));
-            content = content.replace(/{{roomPrice}}/g, formatVND(roomTotal / nights));
-            content = content.replace(/{{roomTotal}}/g, formatVND(roomTotal));
+        try {
+            const checkIn = new Date(booking.checkIn);
+            const checkOut = new Date(booking.checkOut);
+            const nights = Math.max(1, differenceInCalendarDays(checkOut, checkIn));
 
             let servicesHtml = '';
             for (const s of bookingServices) {
                 servicesHtml += `
             <tr>
-                <td style="padding: 12px; border: 1px solid #e2e8f0;">${s.service?.name}</td>
-                <td style="padding: 12px; border: 1px solid #e2e8f0; text-align: center;">${s.quantity}</td>
-                <td style="padding: 12px; border: 1px solid #e2e8f0; text-align: right;">${formatVND(s.unitPrice)} đ</td>
-                <td style="padding: 12px; border: 1px solid #e2e8f0; text-align: right;">${formatVND(s.amount)} đ</td>
+                <td style="padding: 12px; border: 1px solid #e2e8f0;">${escapeHtml(s.service?.name || 'Dịch vụ')}</td>
+                <td style="padding: 12px; border: 1px solid #e2e8f0; text-align: center;">${escapeHtml(toNumber(s.quantity))}</td>
+                <td style="padding: 12px; border: 1px solid #e2e8f0; text-align: right;">${escapeHtml(formatMoney(s.unitPrice))} đ</td>
+                <td style="padding: 12px; border: 1px solid #e2e8f0; text-align: right;">${escapeHtml(formatMoney(s.amount))} đ</td>
             </tr>`;
             }
-            content = content.replace(/{{servicesList}}/g, servicesHtml);
-
-            const total = Number(selectedBooking.totalAmount || 0);
-            const paid = selectedBooking.paymentStatus === 'PAID' ? total : 0;
-            const balance = total - paid;
-
-            content = content.replace(/{{grandTotal}}/g, formatVND(total));
-            content = content.replace(/{{paidAmount}}/g, formatVND(paid));
-            content = content.replace(/{{paidAmountText}}/g, paid > 0 ? "... đồng" : "Không có");
-            content = content.replace(/{{balanceDue}}/g, formatVND(balance));
-
-            const printWindow = window.open('', '', 'width=800,height=800');
-            if (printWindow) {
-                printWindow.document.write(content);
-                printWindow.document.close();
-                printWindow.focus();
-                setTimeout(() => {
-                    printWindow.print();
-                    printWindow.close();
-                }, 500);
+            // Minibar / laundry / rental charges are part of grandTotal (server totalAmount).
+            for (const line of bill.extraLines) {
+                servicesHtml += `
+            <tr>
+                <td style="padding: 12px; border: 1px solid #e2e8f0;">${escapeHtml(line.label)}</td>
+                <td style="padding: 12px; border: 1px solid #e2e8f0; text-align: center;">—</td>
+                <td style="padding: 12px; border: 1px solid #e2e8f0; text-align: right;">—</td>
+                <td style="padding: 12px; border: 1px solid #e2e8f0; text-align: right;">${escapeHtml(formatMoney(line.amount))} đ</td>
+            </tr>`;
             }
+
+            // Every value is escaped: guest data comes from the public booking form.
+            const values: Record<string, string> = {
+                printDate: escapeHtml(format(new Date(), 'dd/MM/yyyy HH:mm')),
+                propertyName: escapeHtml(property?.name || ''),
+                propertyPhone: escapeHtml(property?.phone || ''),
+                propertyAddress: escapeHtml(property?.address || ''),
+                guestName: escapeHtml(booking.guest?.name || 'Khách vãng lai'),
+                guestPhone: escapeHtml(booking.guest?.phone || '...'),
+                bookingCode: escapeHtml(booking.code || booking.bookingCode || ''),
+                roomName: escapeHtml(getRoomLabel(booking)),
+                checkInDate: escapeHtml(format(checkIn, 'dd/MM/yyyy')),
+                checkInTime: escapeHtml(format(checkIn, 'HH:mm')),
+                checkOutDate: escapeHtml(format(checkOut, 'dd/MM/yyyy')),
+                checkOutTime: escapeHtml(format(checkOut, 'HH:mm')),
+                nights: escapeHtml(nights),
+                roomPrice: escapeHtml(formatMoney(roomTotal / nights)),
+                roomTotal: escapeHtml(formatMoney(roomTotal)),
+                servicesList: servicesHtml,
+                grandTotal: escapeHtml(formatMoney(totalAmount)),
+                paidAmount: escapeHtml(formatMoney(paidAmount)),
+                paidAmountText: escapeHtml(paidAmount > 0 ? `${formatMoney(paidAmount)} đồng` : 'Không có'),
+                balanceDue: escapeHtml(formatMoney(remainingAmount)),
+            };
+
+            // Function replacer: avoids `$&`-style patterns in values being interpreted.
+            content = content.replace(/{{\s*(\w+)\s*}}/g, (match, key: string) =>
+                Object.prototype.hasOwnProperty.call(values, key) ? values[key] : match,
+            );
+
+            printHtmlInSandbox(content);
         } catch (error) {
             console.error(error);
-            toast.error("Lỗi khi tải mẫu in");
+            toast.error("Lỗi khi tạo bản in");
         }
     };
 
+    const refreshSelectedBooking = () => {
+        invalidateBookingQueries(queryClient, selectedBookingId || undefined);
+    };
+
     const handleAddServiceUsage = async () => {
+        if (!selectedBooking) return;
         if (!newService.serviceId) {
             toast.error("Vui lòng chọn một dịch vụ");
             return;
         }
 
-        let serviceIdToUse = newService.serviceId;
-        const amount = newService.unitPrice * newService.quantity;
+        const isCustom = newService.serviceId === 'NEW_SERVICE';
+        const serviceName = isCustom
+            ? newService.customName.trim()
+            : availableServices.find((s: any) => s.id === newService.serviceId)?.name;
+        if (!serviceName) {
+            toast.error(isCustom ? 'Vui lòng nhập tên dịch vụ' : 'Dịch vụ không tồn tại');
+            return;
+        }
+        const quantity = Math.floor(toNumber(newService.quantity));
+        const unitPrice = toNumber(newService.unitPrice);
+        if (quantity < 1) {
+            toast.error('Số lượng phải lớn hơn 0');
+            return;
+        }
+        if (unitPrice < 0) {
+            toast.error('Đơn giá không hợp lệ');
+            return;
+        }
 
+        setServiceBusy(true);
         try {
-            // Use standardized addServiceUsage from bookingService
-            const res = await bookingService.addServiceUsage(selectedBooking.id, {
-                serviceName: availableServices.find((s: any) => s.id === serviceIdToUse)?.name || 'Dịch vụ',
-                quantity: newService.quantity,
-                priceAtBooking: newService.unitPrice
+            // The server adds the usage AND adjusts the booking totals — no booking PATCH needed.
+            await bookingService.addServiceUsage(selectedBooking.id, {
+                serviceName,
+                quantity,
+                priceAtBooking: unitPrice,
             });
-
-            if (res.status === 201 || res.status === 200) {
-                // Update local list
-                const usagesRes = await bookingService.getServiceUsages(selectedBooking.id);
-                setBookingServices(Array.isArray(usagesRes.data) ? usagesRes.data : []);
-                setNewService({ serviceId: '', quantity: 1, unitPrice: 0, customName: '' });
-                
-                // Update booking total
-                await updateBooking({
-                    id: selectedBooking.id,
-                    data: { totalAmount: Number(editBookingData.totalAmount) + amount }
-                });
-                setEditBookingData({ ...editBookingData, totalAmount: Number(editBookingData.totalAmount) + amount });
+            setNewService({ serviceId: '', quantity: 1, unitPrice: 0, customName: '' });
+            if (isCustom) {
+                // a custom name creates a new catalog service on the server
+                queryClient.invalidateQueries({ queryKey: ['services', propertyId || ''] });
             }
+            refreshSelectedBooking();
+            toast.success('Đã thêm dịch vụ');
         } catch (error) {
-            console.error(error);
+            toast.error(getErrorMessage(error, 'Không thể thêm dịch vụ'));
+        } finally {
+            setServiceBusy(false);
         }
     };
 
-    const handleRemoveServiceUsage = async (usageId: string, usageAmount: number) => {
+    const handleRemoveServiceUsage = async (usageId: string) => {
+        setServiceBusy(true);
         try {
-            const res = await bookingService.deleteServiceUsage(usageId);
-
-            if (res.status === 200 || res.status === 204) {
-                await updateBooking({
-                    id: selectedBooking.id,
-                    data: { totalAmount: Number(editBookingData.totalAmount) - usageAmount }
-                });
-
-                setEditBookingData({ ...editBookingData, totalAmount: Number(editBookingData.totalAmount) - usageAmount });
-                setBookingServices(bookingServices.filter(s => s.id !== usageId));
-            }
+            await bookingService.deleteServiceUsage(usageId);
+            refreshSelectedBooking();
+            toast.success('Đã xóa dịch vụ');
         } catch (error) {
-            console.error(error);
+            toast.error(getErrorMessage(error, 'Không thể xóa dịch vụ'));
+        } finally {
+            setServiceBusy(false);
         }
     };
 
-    const handleUpdateServiceQuantity = async (usageId: string, newQuantity: number, unitPrice: number, oldAmount: number) => {
-        if (newQuantity < 1) return;
-        const newAmount = newQuantity * unitPrice;
-        const diffAmount = newAmount - oldAmount;
+    /** Commit a quantity edit (on blur / Enter) instead of on every keystroke. */
+    const commitServiceQuantity = async (usage: BookingServiceUsage) => {
+        const draft = quantityDrafts[usage.id];
+        if (draft === undefined) return;
+        const clearDraft = () => setQuantityDrafts((prev) => {
+            const next = { ...prev };
+            delete next[usage.id];
+            return next;
+        });
 
+        const newQuantity = Math.floor(Number(draft));
+        if (!Number.isFinite(newQuantity) || newQuantity < 1) {
+            toast.error('Số lượng phải lớn hơn 0');
+            clearDraft();
+            return;
+        }
+        if (newQuantity === toNumber(usage.quantity)) {
+            clearDraft();
+            return;
+        }
+
+        setServiceBusy(true);
         try {
-            const res = await bookingService.updateServiceUsage(usageId, { quantity: newQuantity });
-
-            if (res.status === 200) {
-                await updateBooking({
-                    id: selectedBooking.id,
-                    data: { totalAmount: Number(editBookingData.totalAmount) + diffAmount }
-                });
-                
-                setEditBookingData({ ...editBookingData, totalAmount: Number(editBookingData.totalAmount) + diffAmount });
-                setBookingServices(bookingServices.map(s => s.id === usageId ? { ...s, quantity: newQuantity, amount: newAmount } : s));
-            }
+            // The server recomputes the usage amount and the booking totals.
+            await bookingService.updateServiceUsage(usage.id, { quantity: newQuantity });
+            refreshSelectedBooking();
         } catch (error) {
-            console.error(error);
+            toast.error(getErrorMessage(error, 'Không thể cập nhật số lượng'));
+        } finally {
+            clearDraft();
+            setServiceBusy(false);
         }
     };
 
     const handleRequestCleaning = async () => {
         if (!selectedBooking || !selectedBooking.bookingRooms?.length) return;
-        const roomId = selectedBooking.bookingRooms[0].roomId;
+        const roomId = getAssignedRoomId(selectedBooking);
+        if (!roomId) {
+            toast.error('Đơn chưa được xếp phòng');
+            return;
+        }
         try {
             const payload = {
                 title: 'Dọn sơ',
@@ -509,12 +662,12 @@ export default function CalendarPage() {
                 roomId: roomId,
                 bookingId: selectedBooking.id,
                 propertyId: propertyId,
-                description: `Yêu cầu dọn sơ phòng ${selectedBooking.bookingRooms[0].room?.roomNumber || roomId} đang có khách lưu trú.`
+                description: `Yêu cầu dọn sơ phòng ${getRoomLabel(selectedBooking)} đang có khách lưu trú.`
             };
             await createTask(payload);
-            setSelectedBooking(null);
-        } catch (error) {
-            console.error(error);
+            closeBookingDetails();
+        } catch {
+            // the mutation shows the server's error message
         }
     };
 
@@ -655,7 +808,7 @@ export default function CalendarPage() {
                                             {/* Actual Room Rows */}
                                             {type.rooms?.map((room: any) => {
                                                 // Find bookings for this room
-                                                const roomBookings = bookings.filter(b => b.bookingRooms?.some((br: any) => br.roomId === room.id));
+                                                const roomBookings = bookings.filter(b => b.bookingRooms?.some((br) => br.roomId === room.id));
 
                                                 const isDateBooked = (date: Date) =>
                                                     roomBookings.some(b => {
@@ -728,7 +881,7 @@ export default function CalendarPage() {
                                                                     key={booking.id}
                                                                     onClick={(e) => {
                                                                         e.stopPropagation();
-                                                                        handleSelectBooking(booking);
+                                                                        handleSelectBooking(booking.id);
                                                                     }}
                                                                     className={`absolute top-2 bottom-2 rounded-md border p-1.5 overflow-hidden flex flex-col cursor-pointer shadow-sm transition-all z-20 ${getStatusColor(booking.status)} hover:brightness-110`}
                                                                     style={{
@@ -738,7 +891,7 @@ export default function CalendarPage() {
                                                                 >
                                                                     <div className="flex justify-between items-center whitespace-nowrap">
                                                                         <span className="text-xs font-bold truncate max-w-full">{booking.guest?.name || 'Walk-in'}</span>
-                                                                        <span className="text-[10px] opacity-70 ml-1 flex-shrink-0">{booking.nights}N</span>
+                                                                        <span className="text-[10px] opacity-70 ml-1 flex-shrink-0">{booking.nights ?? getNights(booking)}N</span>
                                                                     </div>
                                                                     <span className="text-[10px] truncate opacity-80 mt-auto">{booking.code}</span>
                                                                 </div>
@@ -778,20 +931,17 @@ export default function CalendarPage() {
             <BookingModal
                 isOpen={isModalOpen}
                 onClose={() => setIsModalOpen(false)}
-                onSuccess={() => {
-                    refreshData();
-                }}
                 initialData={modalData}
             />
 
             {/* View/Edit Details Dialog */}
             {
                 selectedBooking && (
-                    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onClick={() => setSelectedBooking(null)}>
+                    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onClick={closeBookingDetails}>
                         <Card className="w-full max-w-4xl bg-white border-gray-200 p-6 flex flex-col gap-4 shadow-xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
                             <div className="flex justify-between items-center border-b border-gray-200 pb-2">
                                 <h2 className="text-lg font-bold text-gray-900">Quản lý Đặt phòng</h2>
-                                <button onClick={() => setSelectedBooking(null)} className="text-gray-500 hover:text-blue-700">&times;</button>
+                                <button onClick={closeBookingDetails} className="text-gray-500 hover:text-blue-700">&times;</button>
                             </div>
 
                             <Tabs defaultValue="info" className="w-full text-sm">
@@ -809,8 +959,9 @@ export default function CalendarPage() {
                                             )}
                                             <p><strong className="text-gray-500 w-32 inline-block">Mã Booking:</strong> <span className="text-gray-900 font-bold">{selectedBooking.code}</span></p>
                                             <p><strong className="text-gray-500 w-32 inline-block">Khách hàng:</strong> <span className="text-blue-400 font-medium">{selectedBooking.guest?.name || 'Walk-in'} ({selectedBooking.guest?.phone || 'Chưa cập nhật'})</span></p>
+                                            <p><strong className="text-gray-500 w-32 inline-block">Phòng:</strong> <span className="text-gray-900 font-medium">{getRoomLabel(selectedBooking)}</span></p>
                                             <p><strong className="text-gray-500 w-32 inline-block">Nguồn:</strong> <span className="uppercase text-gray-900 font-medium">{selectedBooking.source === 'walk-in' ? 'Khách lẻ / Trực tiếp' : selectedBooking.source}</span></p>
-                                            <p><strong className="text-gray-500 w-32 inline-block">TG Tạo đơn:</strong> <span className="text-gray-600">{format(new Date(selectedBooking.createdAt || new Date()), "HH:mm - dd/MM/yyyy")}</span></p>
+                                            <p><strong className="text-gray-500 w-32 inline-block">TG Tạo đơn:</strong> <span className="text-gray-600">{selectedBooking.createdAt ? format(new Date(selectedBooking.createdAt), "HH:mm - dd/MM/yyyy") : '—'}</span></p>
                                             {selectedBooking.status === 'CANCELLED' && selectedBooking.cancellationReason && (
                                                 <p><strong className="text-red-400 w-32 inline-block">Lý do hủy:</strong> <span className="text-red-300 font-medium italic">{selectedBooking.cancellationReason}</span></p>
                                             )}
@@ -860,7 +1011,7 @@ export default function CalendarPage() {
                                                 <select
                                                     className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900"
                                                     value={editBookingData.status}
-                                                    onChange={e => setEditBookingData({ ...editBookingData, status: e.target.value })}
+                                                    onChange={e => setEditBookingData({ ...editBookingData, status: e.target.value as BookingStatus })}
                                                 >
                                                     <option value="PENDING">Chờ xác nhận</option>
                                                     <option value="CONFIRMED">Đã xác nhận</option>
@@ -872,16 +1023,9 @@ export default function CalendarPage() {
                                             </div>
                                             <div>
                                                 <label className="block text-xs text-gray-400 uppercase mb-1">Thanh toán</label>
-                                                <select
-                                                    className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900"
-                                                    value={editBookingData.paymentStatus}
-                                                    onChange={e => setEditBookingData({ ...editBookingData, paymentStatus: e.target.value })}
-                                                >
-                                                    <option value="PENDING">Chưa thanh toán</option>
-                                                    <option value="PARTIAL">Một phần</option>
-                                                    <option value="PAID">Đã thanh toán</option>
-                                                    <option value="REFUNDED">Hoàn tiền</option>
-                                                </select>
+                                                <div className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900">
+                                                    {PAYMENT_STATUS_LABEL[selectedBooking.paymentStatus] || selectedBooking.paymentStatus || '—'}
+                                                </div>
                                             </div>
                                         </div>
 
@@ -890,28 +1034,38 @@ export default function CalendarPage() {
                                             <div className="bg-gray-50 border border-gray-200 rounded p-3 text-sm flex flex-col gap-2">
                                                 <div className="flex justify-between items-center text-gray-500">
                                                     <span>Tiền phòng:</span>
-                                                    <span className="text-gray-700">{(Number(editBookingData.totalAmount || 0) - bookingServices.reduce((a, b) => a + b.amount, 0)).toLocaleString('vi-VN')} VND</span>
+                                                    <span className="text-gray-700">{formatMoney(roomTotal)} VND</span>
                                                 </div>
                                                 <div className="flex justify-between items-center text-gray-500">
                                                     <span>Tiền dịch vụ:</span>
-                                                    <span className="text-gray-700">{bookingServices.reduce((a, b) => a + b.amount, 0).toLocaleString('vi-VN')} VND</span>
+                                                    <span className="text-gray-700">{formatMoney(servicesTotal)} VND</span>
                                                 </div>
+                                                {bill.extraLines.map((line) => (
+                                                    <div key={line.key} className="flex justify-between items-center text-gray-500">
+                                                        <span>{line.label}:</span>
+                                                        <span className="text-gray-700">{formatMoney(line.amount)} VND</span>
+                                                    </div>
+                                                ))}
                                                 <div className="flex justify-between items-center border-t border-gray-200 pt-2 mt-1">
                                                     <span className="text-gray-600 uppercase text-xs">Tổng thu khách (VND):</span>
-                                                    <input
-                                                        type="number"
-                                                        className="w-32 bg-white border border-gray-300 focus:border-orange-500 rounded p-1 text-right text-gray-900 font-bold text-orange-400 outline-none"
-                                                        value={editBookingData.totalAmount}
-                                                        onChange={e => setEditBookingData({ ...editBookingData, totalAmount: e.target.value })}
-                                                    />
+                                                    <span className="font-bold text-orange-400">{formatMoney(totalAmount)}</span>
                                                 </div>
+                                                <div className="flex justify-between items-center text-gray-500">
+                                                    <span>Đã thanh toán:</span>
+                                                    <span className="text-emerald-600">{formatMoney(paidAmount)} VND</span>
+                                                </div>
+                                                <div className="flex justify-between items-center text-gray-500">
+                                                    <span>Còn lại:</span>
+                                                    <span className={remainingAmount > 0 ? 'text-red-500 font-semibold' : 'text-gray-500'}>{formatMoney(remainingAmount)} VND</span>
+                                                </div>
+                                                <p className="text-[11px] text-gray-400">Tổng tiền do hệ thống tự tính theo số đêm, dịch vụ và phụ phí (minibar, giặt ủi, thuê xe).</p>
                                             </div>
                                         </div>
                                     </fieldset>
                                 </TabsContent>
 
                                 <TabsContent value="services" className="mt-0 focus-visible:outline-none">
-                                    <fieldset disabled={!isEditingBooking} className="border-none p-0 m-0 min-w-0 w-full space-y-4">
+                                    <fieldset disabled={!isEditingBooking || serviceBusy} className="border-none p-0 m-0 min-w-0 w-full space-y-4">
                                         <div className="flex gap-2 flex-wrap mb-2">
                                             <select
                                                 className="flex-1 bg-gray-50 border border-gray-200 rounded p-2 text-gray-900 text-sm min-w-40"
@@ -922,13 +1076,13 @@ export default function CalendarPage() {
                                                         setNewService(prev => ({ ...prev, serviceId: val, unitPrice: 0, customName: '' }));
                                                     } else {
                                                         const srv = availableServices.find((s: any) => s.id === val);
-                                                        setNewService(prev => ({ ...prev, serviceId: val, unitPrice: srv ? srv.price : 0, customName: '' }));
+                                                        setNewService(prev => ({ ...prev, serviceId: val, unitPrice: srv ? toNumber(srv.price) : 0, customName: '' }));
                                                     }
                                                 }}
                                             >
                                                 <option value="">-- Chọn dịch vụ --</option>
                                                 {availableServices.map((s: any) => (
-                                                    <option key={s.id} value={s.id}>{s.name} ({s.price.toLocaleString()} VND)</option>
+                                                    <option key={s.id} value={s.id}>{s.name} ({formatMoney(s.price)} VND)</option>
                                                 ))}
                                                 <option value="NEW_SERVICE">+ Tạo dịch vụ tùy chỉnh</option>
                                             </select>
@@ -972,23 +1126,34 @@ export default function CalendarPage() {
                                                     </tr>
                                                 </thead>
                                                 <tbody>
-                                                    {bookingServices.length > 0 ? bookingServices.map(usage => (
+                                                    {!detailReady ? (
+                                                        <tr>
+                                                            <td colSpan={4} className="px-3 py-6 text-center text-gray-400 text-xs">Đang tải dịch vụ...</td>
+                                                        </tr>
+                                                    ) : bookingServices.length > 0 ? bookingServices.map(usage => (
                                                         <tr key={usage.id} className="border-b border-gray-200/50 bg-white/50 hover:bg-gray-50">
-                                                            <td className="px-3 py-2 text-gray-900">{usage.service?.name}
-                                                                {usage.unitPrice !== usage.service?.price && <span className="text-xs text-gray-400 block">({usage.unitPrice.toLocaleString()} đ/sp)</span>}
+                                                            <td className="px-3 py-2 text-gray-900">{usage.service?.name || 'Dịch vụ'}
+                                                                {toNumber(usage.unitPrice) !== toNumber(usage.service?.price) && <span className="text-xs text-gray-400 block">({formatMoney(usage.unitPrice)} đ/sp)</span>}
                                                             </td>
                                                             <td className="px-3 py-2 text-center">
                                                                 <input
                                                                     type="number"
                                                                     min="1"
                                                                     className="w-16 bg-white border border-gray-200 rounded p-1 text-center text-gray-900 text-xs outline-none focus:border-zinc-500"
-                                                                    value={usage.quantity}
-                                                                    onChange={e => handleUpdateServiceQuantity(usage.id, Number(e.target.value), usage.unitPrice, usage.amount)}
+                                                                    value={quantityDrafts[usage.id] ?? String(usage.quantity)}
+                                                                    onChange={e => {
+                                                                        const value = e.target.value;
+                                                                        setQuantityDrafts(prev => ({ ...prev, [usage.id]: value }));
+                                                                    }}
+                                                                    onBlur={() => commitServiceQuantity(usage)}
+                                                                    onKeyDown={e => {
+                                                                        if (e.key === 'Enter') e.currentTarget.blur();
+                                                                    }}
                                                                 />
                                                             </td>
-                                                            <td className="px-3 py-2 text-right">{usage.amount.toLocaleString()}</td>
+                                                            <td className="px-3 py-2 text-right">{formatMoney(usage.amount)}</td>
                                                             <td className="px-3 py-2 text-right">
-                                                                <button className="text-gray-400 hover:text-red-400" onClick={() => setServiceToRemove({ id: usage.id, amount: usage.amount })}>&times;</button>
+                                                                <button className="text-gray-400 hover:text-red-400" onClick={() => setServiceToRemove({ id: usage.id })}>&times;</button>
                                                             </td>
                                                         </tr>
                                                     )) : (
@@ -1001,11 +1166,14 @@ export default function CalendarPage() {
                                         </div>
 
                                         <div className="flex flex-col gap-1 text-right pt-3 border-t border-gray-200">
-                                            <div className="text-xs text-gray-500">Tiền phòng: <span className="text-gray-700">{(Number(editBookingData.totalAmount || 0) - bookingServices.reduce((a, b) => a + b.amount, 0)).toLocaleString('vi-VN')}</span> VND</div>
-                                            <div className="text-xs text-gray-500">Tiền dịch vụ: <span className="text-gray-700">{bookingServices.reduce((a, b) => a + b.amount, 0).toLocaleString('vi-VN')}</span> VND</div>
+                                            <div className="text-xs text-gray-500">Tiền phòng: <span className="text-gray-700">{formatMoney(roomTotal)}</span> VND</div>
+                                            <div className="text-xs text-gray-500">Tiền dịch vụ: <span className="text-gray-700">{formatMoney(servicesTotal)}</span> VND</div>
+                                            {bill.extraLines.map((line) => (
+                                                <div key={line.key} className="text-xs text-gray-500">{line.label}: <span className="text-gray-700">{formatMoney(line.amount)}</span> VND</div>
+                                            ))}
                                             <div className="text-sm pt-2 mt-1 border-t border-gray-200/50">
                                                 <span className="text-gray-500 uppercase mr-2 text-xs">Tổng thu khách:</span>
-                                                <span className="font-bold text-orange-400">{Number(editBookingData.totalAmount || 0).toLocaleString('vi-VN')} VND</span>
+                                                <span className="font-bold text-orange-400">{formatMoney(totalAmount)} VND</span>
                                             </div>
                                         </div>
                                     </fieldset>
@@ -1013,16 +1181,16 @@ export default function CalendarPage() {
                             </Tabs>
 
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-gray-200 mt-2">
-                                <Button variant="outline" className="bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-blue-700" onClick={() => setSelectedBooking(null)}>Đóng</Button>
+                                <Button variant="outline" className="bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-blue-700" onClick={closeBookingDetails}>Đóng</Button>
 
                                 <div className="flex flex-wrap gap-2 items-center">
                                     {!isEditingBooking ? (
                                         <>
-                                            <Button variant="outline" className="bg-gray-50 border-teal-900/50 text-teal-400 hover:bg-teal-900/20" onClick={() => handlePrint('invoice')}>
+                                            <Button variant="outline" className="bg-gray-50 border-teal-900/50 text-teal-400 hover:bg-teal-900/20" onClick={() => handlePrint('invoice')} disabled={!detailReady}>
                                                 In Hóa đơn
                                             </Button>
 
-                                            <Button variant="outline" className="bg-gray-50 border-teal-900/50 text-teal-400 hover:bg-teal-900/20" onClick={() => handlePrint('deposit')}>
+                                            <Button variant="outline" className="bg-gray-50 border-teal-900/50 text-teal-400 hover:bg-teal-900/20" onClick={() => handlePrint('deposit')} disabled={!detailReady}>
                                                 In Phiếu đặt cọc
                                             </Button>
 
@@ -1030,26 +1198,26 @@ export default function CalendarPage() {
                                                 Chỉnh sửa
                                             </Button>
 
-                                            {(editBookingData.status === 'CHECKED_IN') && (
+                                            {(selectedBooking.status === 'CHECKED_IN') && (
                                                 <Button variant="outline" className="bg-gray-50 text-violet-400 border-violet-900/50 hover:bg-violet-900/20" onClick={() => handleRequestCleaning()}>
                                                     Yêu cầu Dọn phòng
                                                 </Button>
                                             )}
 
-                                            {(editBookingData.status === 'PENDING' || editBookingData.status === 'CONFIRMED') && (
-                                                <Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={() => handleSaveBookingEdit('CHECKED_IN')}>
+                                            {(selectedBooking.status === 'PENDING' || selectedBooking.status === 'CONFIRMED') && (
+                                                <Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={handleCheckIn} disabled={isUpdating}>
                                                     Check-in
                                                 </Button>
                                             )}
 
-                                            {editBookingData.paymentStatus !== 'PAID' && editBookingData.status !== 'CANCELLED' && (
-                                                <Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={() => handleSaveBookingEdit(undefined, 'PAID')}>
+                                            {canCollectPayment && (
+                                                <Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={() => { setPaymentMethod('CASH'); setPaymentDialogOpen(true); }} disabled={!detailReady}>
                                                     Xác nhận thu tiền
                                                 </Button>
                                             )}
 
-                                            {editBookingData.status === 'CHECKED_IN' && (
-                                                <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={handleCheckout}>
+                                            {selectedBooking.status === 'CHECKED_IN' && (
+                                                <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={handleCheckout} disabled={isUpdating}>
                                                     Check-out trả phòng
                                                 </Button>
                                             )}
@@ -1060,7 +1228,7 @@ export default function CalendarPage() {
                                                 Hủy đơn
                                             </Button>
                                             <Button variant="outline" className="bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-blue-700" onClick={() => setIsEditingBooking(false)}>Hủy</Button>
-                                            <Button variant="secondary" className="bg-gray-100 text-gray-900 hover:bg-gray-200" onClick={() => handleSaveBookingEdit()}>Lưu thay đổi</Button>
+                                            <Button variant="secondary" className="bg-gray-100 text-gray-900 hover:bg-gray-200" onClick={() => handleSaveBookingEdit()} disabled={isUpdating}>Lưu thay đổi</Button>
                                         </>
                                     )}
                                 </div>
@@ -1069,6 +1237,41 @@ export default function CalendarPage() {
                     </div>
                 )
             }
+
+            {/* Collect remaining amount */}
+            <Dialog open={paymentDialogOpen} onOpenChange={setPaymentDialogOpen}>
+                <DialogContent className="bg-white border-gray-200 text-gray-900 max-w-md">
+                    <DialogHeader>
+                        <DialogTitle className="text-gray-900">Xác nhận thu tiền</DialogTitle>
+                    </DialogHeader>
+                    <div className="space-y-4 mt-2">
+                        <div className="bg-gray-50 rounded-lg p-3 text-sm flex justify-between">
+                            <span className="text-gray-500">Số tiền còn lại</span>
+                            <span className="text-rose-500 font-bold">{formatMoney(remainingAmount)} VND</span>
+                        </div>
+                        <div className="space-y-2">
+                            <label className="block text-xs text-gray-500 uppercase">Phương thức thanh toán</label>
+                            <select
+                                className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900"
+                                value={paymentMethod}
+                                onChange={e => setPaymentMethod(e.target.value as PaymentMethod)}
+                            >
+                                {PAYMENT_METHOD_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                ))}
+                            </select>
+                        </div>
+                    </div>
+                    <DialogFooter className="mt-4">
+                        <Button variant="outline" className="border-gray-300 text-gray-600 hover:bg-gray-100" onClick={() => setPaymentDialogOpen(false)}>
+                            Thoát
+                        </Button>
+                        <Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={handleConfirmPayment} disabled={isAddingPayment || remainingAmount <= 0}>
+                            Thu {formatMoney(remainingAmount)} VND
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
 
             {/* Service Removal Alert Dialog */}
             <AlertDialog open={!!serviceToRemove} onOpenChange={(open) => !open && setServiceToRemove(null)}>
@@ -1083,7 +1286,7 @@ export default function CalendarPage() {
                         <AlertDialogCancel className="border-gray-200 bg-gray-50 text-gray-900 hover:bg-gray-100 hover:text-blue-700">Thoát</AlertDialogCancel>
                         <AlertDialogAction className="bg-red-600 hover:bg-red-700 text-white" onClick={() => {
                             if (serviceToRemove) {
-                                handleRemoveServiceUsage(serviceToRemove.id, serviceToRemove.amount);
+                                handleRemoveServiceUsage(serviceToRemove.id);
                                 setServiceToRemove(null);
                             }
                         }}>

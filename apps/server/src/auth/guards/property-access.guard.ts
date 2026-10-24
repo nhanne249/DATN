@@ -16,18 +16,37 @@ import { Booking } from '../../booking/entities/booking.entity';
 import { Guest } from '../../guest/entities/guest.entity';
 import { Task } from '../../task/entities/task.entity';
 import { Service } from '../../booking/entities/service.entity';
+import { ServiceUsage } from '../../booking/entities/service-usage.entity';
 import { Expense } from '../../finance/entities/expense.entity';
 
 type PropertyRequest = RequestWithUser & {
   query?: Record<string, unknown>;
-  body?: Record<string, unknown>;
+  body?: unknown;
   params?: Record<string, unknown>;
   baseUrl?: string;
   method?: string;
   originalUrl?: string;
   url?: string;
+  route?: { path?: unknown };
 };
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BODY_METHODS = new Set(['POST', 'PUT', 'PATCH']);
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+
+const toArray = (value: unknown): unknown[] =>
+  value === undefined || value === null ? [] : Array.isArray(value) ? value : [value];
+
+/**
+ * Tenant isolation for property-scoped routes. For non-admins:
+ *  - every propertyId found in query, body and params (and /properties/:id) must be the actor's own,
+ *  - referenced sub-resources (rooms, bookings, …) must belong to the actor's property,
+ *  - the actor's propertyId is then forced into req.query (and the body of writes), so controllers
+ *    reading @Query('propertyId') / dto.propertyId are always scoped.
+ * System admins pass through unchanged.
+ */
 @Injectable()
 export class PropertyAccessGuard implements CanActivate {
   constructor(private readonly dataSource: DataSource) {}
@@ -46,24 +65,74 @@ export class PropertyAccessGuard implements CanActivate {
     // Validate cross-tenant sub-resources
     await this.validateRequestSubResources(request, actorPropertyId);
 
-    const requestedPropertyId = await this.extractPropertyId(request);
-    if (!requestedPropertyId) {
-      // Auto-inject propertyId if missing
-      if (request.query) {
-        request.query.propertyId = actorPropertyId;
-      } else {
-        request.query = { propertyId: actorPropertyId };
-      }
-      if (['POST', 'PUT', 'PATCH'].includes(request.method || '') && request.body) {
-        request.body.propertyId = actorPropertyId;
-      }
-      return true;
-    }
-
-    if (actorPropertyId !== requestedPropertyId) {
+    const requestedPropertyIds = await this.collectRequestedPropertyIds(request);
+    if (requestedPropertyIds.some((id) => id !== actorPropertyId)) {
       throw new ForbiddenException('You do not have access to this property');
     }
+
+    this.pinPropertyId(request, actorPropertyId);
     return true;
+  }
+
+  /**
+   * Express 5 exposes req.query through a getter that re-parses the URL on every access, so
+   * assigning to it is silently lost: shadow it with an own property instead.
+   */
+  private pinPropertyId(request: PropertyRequest, propertyId: string) {
+    const query = { ...(isPlainObject(request.query) ? request.query : {}), propertyId };
+    Object.defineProperty(request, 'query', {
+      value: query,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+
+    if (BODY_METHODS.has((request.method || '').toUpperCase())) {
+      if (request.body === undefined || request.body === null) {
+        request.body = { propertyId };
+      } else if (isPlainObject(request.body)) {
+        request.body.propertyId = propertyId;
+      }
+    }
+  }
+
+  private async collectRequestedPropertyIds(request: PropertyRequest): Promise<string[]> {
+    const candidates: unknown[] = [
+      ...toArray(request.query?.propertyId),
+      ...toArray(request.params?.propertyId),
+    ];
+
+    const body = request.body;
+    if (isPlainObject(body)) {
+      candidates.push(...toArray(body.propertyId));
+    } else if (Array.isArray(body)) {
+      for (const item of body) {
+        if (isPlainObject(item)) candidates.push(...toArray(item.propertyId));
+      }
+    }
+
+    if (this.isPropertyResourceRoute(request)) {
+      candidates.push(...toArray(request.params?.id));
+    }
+
+    const ids: string[] = [];
+    for (const candidate of candidates) {
+      if (typeof candidate !== 'string') {
+        throw new ForbiddenException('You do not have access to this property');
+      }
+      const trimmed = candidate.trim();
+      if (trimmed) ids.push(trimmed);
+    }
+
+    const fromOta = await this.resolvePropertyIdFromOtaRoute(request);
+    if (fromOta) ids.push(fromOta);
+
+    return ids;
+  }
+
+  /** /properties/:id and its sub-routes, where :id is the property itself. */
+  private isPropertyResourceRoute(request: PropertyRequest): boolean {
+    return /^(\/api)?\/properties\/[^/]+/.test(this.getRoutePattern(request));
   }
 
   private normalizeString(value: unknown): string | undefined {
@@ -72,30 +141,15 @@ export class PropertyAccessGuard implements CanActivate {
     return normalized.length > 0 ? normalized : undefined;
   }
 
-  private async extractPropertyId(
-    request: PropertyRequest,
-  ): Promise<string | undefined> {
-    const fromQuery = this.normalizeString(request.query?.propertyId);
-    if (fromQuery) return fromQuery;
-
-    const fromBody = this.normalizeString(request.body?.propertyId);
-    if (fromBody) return fromBody;
-
-    const fromParams = this.normalizeString(request.params?.propertyId);
-    if (fromParams) return fromParams;
-
-    const fromPropertyRoute =
-      typeof request.baseUrl === 'string' &&
-      request.baseUrl.includes('/properties')
-        ? this.normalizeString(request.params?.id)
-        : undefined;
-    if (fromPropertyRoute) return fromPropertyRoute;
-
-    return this.resolvePropertyIdFromOtaRoute(request);
-  }
-
   private getRequestPath(request: PropertyRequest): string {
     return request.originalUrl || request.url || request.baseUrl || '';
+  }
+
+  /** The matched route pattern (e.g. /api/bookings/service-usages/:id), else the URL path. */
+  private getRoutePattern(request: PropertyRequest): string {
+    const routePath = request.route?.path;
+    if (typeof routePath === 'string') return routePath;
+    return this.getRequestPath(request).split('?')[0];
   }
 
   private async resolvePropertyIdFromOtaRoute(
@@ -105,8 +159,8 @@ export class PropertyAccessGuard implements CanActivate {
     if (!path.includes('/ota/')) return undefined;
 
     const method = (request.method || '').toUpperCase();
-    if (method === 'POST') {
-      const channelId = this.normalizeString(request.body?.channelId);
+    if (method === 'POST' && isPlainObject(request.body)) {
+      const channelId = this.normalizeString(request.body.channelId);
       if (channelId) {
         return this.resolveChannelPropertyId(channelId);
       }
@@ -128,6 +182,7 @@ export class PropertyAccessGuard implements CanActivate {
   private async resolveChannelPropertyId(
     channelId: string,
   ): Promise<string | undefined> {
+    if (!UUID_REGEX.test(channelId)) return undefined;
     const channel = await this.dataSource.getRepository(OtaChannel).findOne({
       where: { id: channelId },
       select: ['id', 'propertyId'],
@@ -138,6 +193,7 @@ export class PropertyAccessGuard implements CanActivate {
   private async resolveMappingPropertyId(
     mappingId: string,
   ): Promise<string | undefined> {
+    if (!UUID_REGEX.test(mappingId)) return undefined;
     const row = await this.dataSource
       .getRepository(OtaMapping)
       .createQueryBuilder('mapping')
@@ -171,74 +227,51 @@ export class PropertyAccessGuard implements CanActivate {
     request: PropertyRequest,
     actorPropertyId: string,
   ): Promise<void> {
-    const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const isUuid = (val: unknown): val is string => typeof val === 'string' && UUID_REGEX.test(val);
+    const params = request.params ?? {};
 
-    // 1. Validate route params 'id' based on the path context
-    if (isUuid(request.params?.id)) {
-      const path = this.getRequestPath(request);
-      if (path.includes('/rooms/types/')) {
-        const isValid = await this.validateRoomType(request.params.id, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Room Type');
-      } else if (path.includes('/rooms/')) {
-        const isValid = await this.validateRoom(request.params.id, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Room');
-      } else if (path.includes('/bookings/')) {
-        const isValid = await this.validateBooking(request.params.id, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Booking');
-      } else if (path.includes('/guests/')) {
-        const isValid = await this.validateGuest(request.params.id, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Guest');
-      } else if (path.includes('/tasks/')) {
-        const isValid = await this.validateTask(request.params.id, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Task');
-      } else if (path.includes('/services/')) {
-        const isValid = await this.validateService(request.params.id, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Service');
-      } else if (path.includes('/finance/expenses/')) {
-        const isValid = await this.validateExpense(request.params.id, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Expense');
+    // 1. Validate the route param 'id' as the resource the route is about (most specific first)
+    if (isUuid(params.id)) {
+      const id = params.id;
+      const routePath = this.getRoutePattern(request);
+      const routeChecks: Array<[RegExp, (id: string, propertyId: string) => Promise<boolean>, string]> = [
+        [/^(\/api)?\/rooms\/types\/[^/]+/, (i, p) => this.validateRoomType(i, p), 'Room Type'],
+        [/^(\/api)?\/rooms\/[^/]+/, (i, p) => this.validateRoom(i, p), 'Room'],
+        [/^(\/api)?\/bookings\/service-usages\/[^/]+/, (i, p) => this.validateServiceUsage(i, p), 'Service Usage'],
+        [/^(\/api)?\/bookings\/[^/]+/, (i, p) => this.validateBooking(i, p), 'Booking'],
+        [/^(\/api)?\/guests\/[^/]+/, (i, p) => this.validateGuest(i, p), 'Guest'],
+        [/^(\/api)?\/tasks\/[^/]+/, (i, p) => this.validateTask(i, p), 'Task'],
+        [/^(\/api)?\/services\/[^/]+/, (i, p) => this.validateService(i, p), 'Service'],
+        [/^(\/api)?\/finance\/expenses\/[^/]+/, (i, p) => this.validateExpense(i, p), 'Expense'],
+      ];
+      const match = routeChecks.find(([pattern]) => pattern.test(routePath));
+      if (match) {
+        const [, validate, label] = match;
+        if (!(await validate(id, actorPropertyId))) {
+          throw new ForbiddenException(`You do not have access to this ${label}`);
+        }
       }
     }
 
-    // 2. Validate generic ID fields in body/query/params
-    const sources = [request.params, request.query, request.body];
+    // 2. Validate generic ID fields in body/query/params (single values or repeated query params)
+    const checks: Array<[string, (id: string, propertyId: string) => Promise<boolean>, string]> = [
+      ['roomTypeId', (id, pid) => this.validateRoomType(id, pid), 'Room Type'],
+      ['roomId', (id, pid) => this.validateRoom(id, pid), 'Room'],
+      ['bookingId', (id, pid) => this.validateBooking(id, pid), 'Booking'],
+      ['guestId', (id, pid) => this.validateGuest(id, pid), 'Guest'],
+      ['taskId', (id, pid) => this.validateTask(id, pid), 'Task'],
+      ['serviceId', (id, pid) => this.validateService(id, pid), 'Service'],
+      ['expenseId', (id, pid) => this.validateExpense(id, pid), 'Expense'],
+    ];
+    const sources = [request.params, request.query, request.body].filter(isPlainObject);
     for (const source of sources) {
-      if (!source) continue;
-
-      if (isUuid(source.roomTypeId)) {
-        const isValid = await this.validateRoomType(source.roomTypeId, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Room Type');
-      }
-
-      if (isUuid(source.roomId)) {
-        const isValid = await this.validateRoom(source.roomId, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Room');
-      }
-
-      if (isUuid(source.bookingId)) {
-        const isValid = await this.validateBooking(source.bookingId, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Booking');
-      }
-
-      if (isUuid(source.guestId)) {
-        const isValid = await this.validateGuest(source.guestId, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Guest');
-      }
-
-      if (isUuid(source.taskId)) {
-        const isValid = await this.validateTask(source.taskId, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Task');
-      }
-
-      if (isUuid(source.serviceId)) {
-        const isValid = await this.validateService(source.serviceId, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Service');
-      }
-
-      if (isUuid(source.expenseId)) {
-        const isValid = await this.validateExpense(source.expenseId, actorPropertyId);
-        if (!isValid) throw new ForbiddenException('You do not have access to this Expense');
+      for (const [key, validate, label] of checks) {
+        for (const value of toArray(source[key])) {
+          if (!isUuid(value)) continue;
+          if (!(await validate(value, actorPropertyId))) {
+            throw new ForbiddenException(`You do not have access to this ${label}`);
+          }
+        }
       }
     }
   }
@@ -294,6 +327,17 @@ export class PropertyAccessGuard implements CanActivate {
       select: ['id'],
     });
     return !!service;
+  }
+
+  private async validateServiceUsage(id: string, propertyId: string): Promise<boolean> {
+    const row = await this.dataSource
+      .getRepository(ServiceUsage)
+      .createQueryBuilder('usage')
+      .innerJoin('usage.booking', 'booking')
+      .select('booking.propertyId', 'propertyId')
+      .where('usage.id = :id', { id })
+      .getRawOne<{ propertyId?: string }>();
+    return row?.propertyId === propertyId;
   }
 
   private async validateExpense(id: string, propertyId: string): Promise<boolean> {

@@ -107,14 +107,17 @@ export class AdminController {
   }
 
   @Patch('users/:id/toggle-lock')
-  @ApiOperation({ summary: 'Khoá / mở khoá tài khoản user (không áp dụng cho admin)' })
+  @ApiOperation({ summary: 'Khoá / mở khoá tài khoản user (không thể khoá tài khoản admin)' })
   async toggleUserLock(@Param('id') id: string, @Request() req: RequestWithUser) {
     try {
       return await this.adminService.toggleUserLock(id, req.user.id);
     } catch (e: any) {
       if (e.message === 'User not found') throw new NotFoundException('Không tìm thấy user');
       if (e.message === 'Cannot lock/unlock admin accounts') {
-        throw new BadRequestException('Không thể khoá/mở khoá tài khoản admin');
+        throw new BadRequestException('Không thể khoá tài khoản admin');
+      }
+      if (e.message === 'Cannot lock/unlock your own account') {
+        throw new BadRequestException('Không thể khoá/mở khoá tài khoản của chính bạn');
       }
       throw e;
     }

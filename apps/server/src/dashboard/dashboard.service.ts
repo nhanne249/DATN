@@ -1,10 +1,27 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Between } from 'typeorm';
+import { Repository, Between, In, LessThanOrEqual, MoreThan, Not } from 'typeorm';
 import { Booking, BookingStatus } from '../booking/entities/booking.entity';
 import { Room } from '../room/entities/room.entity';
 import { FinanceService } from '../finance/finance.service';
-import { format, subDays, eachDayOfInterval } from 'date-fns';
+import {
+  countNights,
+  endOfVnDay,
+  startOfVnDay,
+} from '../common/utils/date.util';
+import {
+  NON_OCCUPYING_STATUSES,
+  buildStayStats,
+  dayLabel,
+  isOccupying,
+  percent,
+  sumByVnDay,
+  sumValues,
+  toAmount,
+  vnDayKeys,
+} from './stay-stats.util';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class DashboardService {
@@ -16,95 +33,83 @@ export class DashboardService {
     private readonly financeService: FinanceService,
   ) {}
 
+  /**
+   * Bookings *made* in the window drive the sales figures, table and status tabs;
+   * occupancy, room-nights and RevPAR come from stays overlapping the window.
+   */
   async getSummary(propertyId: string, startDate?: Date, endDate?: Date) {
-    const start = startDate
-      ? new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate(), 0, 0, 0, 0)
-      : subDays(new Date(), 30);
-    const endBase = endDate || new Date();
-    const end = new Date(endBase.getFullYear(), endBase.getMonth(), endBase.getDate(), 23, 59, 59, 999);
+    // Whole Vietnam days: [00:00 of the start day, 23:59:59.999 of the end day]
+    const end = endOfVnDay(endDate ?? new Date());
+    const start = startOfVnDay(startDate ?? new Date(end.getTime() - 30 * DAY_MS));
+    if (start > end) {
+      throw new BadRequestException('startDate must not be after endDate');
+    }
+    if (end.getTime() - start.getTime() > 732 * DAY_MS) {
+      throw new BadRequestException('Date range must not exceed 732 days');
+    }
 
-    // 1. Fetch Bookings for the period
-    const bookings = await this.bookingRepo.find({
-      where: {
-        propertyId,
-        createdAt: Between(start, end),
-      },
-      relations: ['guest', 'rooms', 'rooms.room'],
-    });
+    const [bookings, stays, totalRooms] = await Promise.all([
+      this.bookingRepo.find({
+        where: {
+          propertyId,
+          createdAt: Between(start, end),
+        },
+        relations: ['guest', 'rooms', 'rooms.room'],
+        order: { createdAt: 'DESC' },
+      }),
+      this.bookingRepo.find({
+        where: {
+          propertyId,
+          status: Not(In(NON_OCCUPYING_STATUSES)),
+          checkIn: LessThanOrEqual(end),
+          checkOut: MoreThan(start),
+        },
+        relations: ['rooms'],
+      }),
+      // Rooms don't have propertyId directly, they are tied to RoomType
+      this.roomRepo.count({
+        where: { roomType: { propertyId, isActive: true } },
+      }),
+    ]);
 
-    // 2. Fetch all rooms to calculate occupancy
-    // Rooms don't have propertyId directly, they are tied to RoomType
-    const totalRooms = await this.roomRepo.count({
-      where: {
-        roomType: { propertyId },
-      },
-    });
-
-    // 3. Calculate Totals
-    const totalRevenue = bookings
-      .filter((b) => b.status !== BookingStatus.CANCELLED)
-      .reduce((sum, b) => sum + (Number(b.totalAmount) || 0), 0);
-
-    const paidRevenue = bookings
-      .filter((b) => b.status !== BookingStatus.CANCELLED)
-      .reduce((sum, b) => sum + (Number(b.paidAmount) || 0), 0);
-
-    const totalNights = bookings
-      .filter((b) => b.status !== BookingStatus.CANCELLED)
-      .reduce((sum, b) => {
-        const nights = Math.max(
-          1,
-          Math.round(
-            (new Date(b.checkOut).getTime() - new Date(b.checkIn).getTime()) /
-              (1000 * 3600 * 24),
-          ),
-        );
-        return sum + nights;
-      }, 0);
-
-    const daysInRange = Math.max(
-      1,
-      Math.ceil((end.getTime() - start.getTime()) / (1000 * 3600 * 24)) + 1,
-    );
-    const totalRoomNights = totalRooms * daysInRange;
-    const occupancyRate =
-      totalRoomNights > 0
-        ? Math.round((totalNights / totalRoomNights) * 100)
-        : 0;
+    const days = vnDayKeys(start, end);
+    const { roomNightsByDay, revenueByDay } = buildStayStats(stays, days);
+    const occupiedRoomNights = sumValues(roomNightsByDay);
+    const totalRoomNights = totalRooms * days.length;
+    const occupancyRate = Math.round(percent(occupiedRoomNights, totalRoomNights));
     const revPar =
-      totalRoomNights > 0 ? Math.round(totalRevenue / totalRoomNights) : 0;
+      totalRoomNights > 0
+        ? Math.round(sumValues(revenueByDay) / totalRoomNights)
+        : 0;
 
-    // 4. Generate Chart Data
-    const days = eachDayOfInterval({ start, end });
-    const chartData = days.map((day) => {
-      const dayStr = format(day, 'yyyy-MM-dd');
-      const dayBookings = bookings.filter(
-        (b) => format(new Date(b.createdAt), 'yyyy-MM-dd') === dayStr,
-      );
-      const dayRevenue = dayBookings.reduce(
-        (sum, b) => sum + (Number(b.totalAmount) || 0),
-        0,
-      );
+    const activeBookings = bookings.filter(isOccupying);
+    const totalRevenue = activeBookings.reduce(
+      (sum, b) => sum + toAmount(b.totalAmount),
+      0,
+    );
+    const paidRevenue = activeBookings.reduce(
+      (sum, b) => sum + toAmount(b.paidAmount),
+      0,
+    );
+    const guestCount = activeBookings.reduce(
+      (sum, b) => sum + toAmount(b.adults) + toAmount(b.children),
+      0,
+    );
 
-      return {
-        date: format(day, 'dd/MM'),
-        revenue: dayRevenue,
-        occupancy:
-          totalRooms > 0
-            ? Math.round((dayBookings.length / totalRooms) * 100)
-            : 0,
-      };
-    });
+    const bookedRevenueByDay = sumByVnDay(
+      activeBookings,
+      (b) => b.createdAt,
+      (b) => b.totalAmount,
+    );
+    const chartData = days.map((day) => ({
+      date: dayLabel(day),
+      revenue: bookedRevenueByDay.get(day) ?? 0,
+      occupancy: Math.round(percent(roomNightsByDay.get(day) ?? 0, totalRooms)),
+    }));
 
     // 5. Room Status Tabs & Table Data
     const tableData = bookings.map((b) => {
-      const nights = Math.max(
-        1,
-        Math.round(
-          (new Date(b.checkOut).getTime() - new Date(b.checkIn).getTime()) /
-            (1000 * 3600 * 24),
-        ),
-      );
+      const nights = countNights(b.checkIn, b.checkOut);
       return {
         id: b.id,
         code: b.bookingCode,
@@ -144,8 +149,8 @@ export class DashboardService {
         { label: 'Đã thanh toán', value: paidRevenue },
         { label: 'Chưa thanh toán', value: totalRevenue - paidRevenue },
         { label: 'SL Đặt phòng', value: bookings.length },
-        { label: 'SL Khách', value: bookings.length },
-        { label: 'Đêm phòng', value: totalNights },
+        { label: 'SL Khách', value: guestCount },
+        { label: 'Đêm phòng', value: occupiedRoomNights },
         {
           label: 'Tỷ lệ hủy',
           value: (() => {

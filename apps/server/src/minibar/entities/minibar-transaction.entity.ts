@@ -5,6 +5,7 @@ import {
   CreateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { MinibarItem } from './minibar-item.entity';
@@ -19,6 +20,8 @@ export enum MinibarTransactionType {
 }
 
 @Entity('minibar_transactions')
+@Index(['propertyId', 'createdAt'])
+@Index(['bookingRoomId'])
 export class MinibarTransaction {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')

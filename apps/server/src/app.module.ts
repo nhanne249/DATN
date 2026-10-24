@@ -1,3 +1,4 @@
+import './database/pg-setup';
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from './app.controller';
@@ -5,6 +6,8 @@ import { AppService } from './app.service';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { CacheModule } from '@nestjs/cache-manager';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { createMaintainedDataSource } from './database/schema-maintenance';
 import { AuthModule } from './auth/auth.module';
 import { UserModule } from './user/user.module';
 import { AuditLogModule } from './audit-log/audit-log.module';
@@ -94,9 +97,18 @@ export const resolveTypeOrmSslConfig = (config: ConfigService) => {
     ServeStaticModule.forRoot({
       rootPath: UPLOAD_ROOT,
       serveRoot: '/api/uploads',
+      serveStaticOptions: {
+        // Uploads share the API origin: never let a served file be sniffed or run as a page
+        setHeaders: (res) => {
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; sandbox");
+        },
+      },
     }),
     ConfigModule.forRoot({ isGlobal: true }),
     CacheModule.register({ isGlobal: true, ttl: 60000, max: 500 }),
+    // Not applied globally — sensitive routes opt in with @UseGuards(ThrottlerGuard) + @Throttle()
+    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 60 }]),
     TypeOrmModule.forFeature([
       KeepAliveSignal, Property, User, RoomType, Room, Service, Guest,
       Booking, BookingRoom, Payment, ServiceUsage, Expense, Task,
@@ -118,9 +130,17 @@ export const resolveTypeOrmSslConfig = (config: ConfigService) => {
           password: config.get<string>('DB_PASSWORD'),
           database: config.get<string>('DB_NAME'),
           autoLoadEntities: true,
-          synchronize: config.get<string>('NODE_ENV') !== 'production',
+          // No migrations yet: schema sync is on by default outside production and can be
+          // forced explicitly with DB_SYNCHRONIZE=true|false.
+          synchronize: config.get<string>('DB_SYNCHRONIZE')
+            ? config.get<string>('DB_SYNCHRONIZE') === 'true'
+            : config.get<string>('NODE_ENV') !== 'production',
           ssl: resolveTypeOrmSslConfig(config),
         };
+      },
+      dataSourceFactory: async (options) => {
+        if (!options) throw new Error('TypeORM options are missing');
+        return createMaintainedDataSource(options);
       },
     }),
     AuthModule,

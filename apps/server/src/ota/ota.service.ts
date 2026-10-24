@@ -4,10 +4,11 @@ import {
   BadRequestException,
   Logger,
   ForbiddenException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { In, Repository, Between } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { OtaChannel } from './entities/ota-channel.entity';
 import { OtaMapping } from './entities/ota-mapping.entity';
 import { SyncLog, SyncDirection, SyncStatus } from './entities/sync-log.entity';
@@ -16,17 +17,205 @@ import {
   UpdateOtaChannelDto,
   CreateOtaMappingDto,
   OtaWebhookDto,
+  ChannexBooking,
+  ChannexCustomer,
   ChannexWebhookBody,
+  OtaWebhookHeaders,
   PushAriBodyDto,
 } from './dto/ota.dto';
 import { RoomType } from '../room/entities/room-type.entity';
+import { Room } from '../room/entities/room.entity';
 import { Guest } from '../guest/entities/guest.entity';
+import { Property } from '../property/entities/property.entity';
 import { Booking, BookingStatus } from '../booking/entities/booking.entity';
+import { BookingRoom } from '../booking/entities/booking-room.entity';
+import {
+  addDaysToKey,
+  applyBookingCancellation,
+  applyBookingTotals,
+  BOOKING_CODE_INDEX,
+  CANCELLABLE_BOOKING_STATUSES,
+  computeRoomCharge,
+  diffDateKeys,
+  isUniqueViolation,
+  round2,
+  stayFromDateKeys,
+  toDateKey,
+} from '../booking/booking-helpers';
+import {
+  countBookedRoomsByNight,
+  findBusyRoomIds,
+  lockPropertyRooms,
+  OUT_OF_SERVICE_ROOM_STATUSES,
+  pickFreeRooms,
+} from '../booking/room-availability';
+import { countNights, vnToday } from '../common/utils/date.util';
 import { UserPayload } from '../common/interfaces/request-with-user.interface';
 import { ROLE } from '../user/enum/role';
 import { createHmac, timingSafeEqual } from 'crypto';
-import { ChannexService, ChannexAriValue } from './providers/channex.service';
-import { addDays, format } from 'date-fns';
+import {
+  ChannexService,
+  ChannexAvailabilityValue,
+  ChannexRestrictionValue,
+} from './providers/channex.service';
+
+/** Credential keys that are never returned in clear text. */
+const SECRET_CREDENTIAL_KEYS = [
+  'apiKey',
+  'webhookSecret',
+  'apiSecret',
+  'clientSecret',
+  'secret',
+  'password',
+  'token',
+  'accessToken',
+];
+const SECRET_MASK = '****';
+const DEFAULT_ARI_DAYS = 90;
+const MAX_ARI_DAYS = 500;
+/** Signed webhooks whose x-hmac-timestamp is further off than this are rejected (replay). */
+const WEBHOOK_TOLERANCE_SECONDS = 5 * 60;
+/** Channex webhook events that carry a booking revision; any other event is just acknowledged. */
+const CHANNEX_BOOKING_EVENTS = new Set([
+  'booking',
+  'booking_new',
+  'booking_modification',
+  'booking_cancellation',
+]);
+
+type Credentials = Record<string, unknown>;
+
+export interface ChannexSyncResult {
+  success: boolean;
+  action: string;
+  bookingId?: string;
+  overbooked?: boolean;
+  unassignedRoomTypes?: string[];
+  conflictingRooms?: string[];
+  reason?: string;
+}
+
+interface RequestedRoom {
+  roomTypeId?: string;
+  label: string;
+  /** Room total for the stay, when the OTA gives it per room */
+  amount?: number;
+}
+
+interface WebhookSecurity {
+  hasSignature: boolean;
+  verified: boolean;
+  missingSignatureAccepted: boolean;
+  /** Which signature scheme was verified */
+  scheme?: 'hmac-sha256-timestamp' | 'legacy-body-hmac';
+  /** x-hmac-keys-256 labels, for auditing key rotation */
+  keys?: string;
+}
+
+interface RevisionAck {
+  revisionId: string;
+  acknowledged: boolean;
+  error?: string;
+}
+
+/** A Channex booking / booking revision normalized for the import logic. */
+export interface OtaReservation {
+  /** Channex booking id — the idempotent CHX- booking code is derived from it */
+  externalId: string;
+  revisionId?: string;
+  channexPropertyId?: string;
+  status: 'new' | 'modified' | 'cancelled';
+  arrivalDate?: string;
+  departureDate?: string;
+  amount?: number;
+  customer: { name?: string; email?: string; phone?: string };
+  /** One entry per booked room; empty → single-mapping fallback */
+  rooms: { externalRoomId?: string; amount?: number }[];
+  adults?: number;
+  children?: number;
+  infants?: number;
+  source: string;
+  notes: string;
+}
+
+const parseAmount = (value?: string | number | null): number | undefined => {
+  if (value === undefined || value === null || value === '') return undefined;
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount >= 0 ? amount : undefined;
+};
+
+const parseCount = (value: unknown): number | undefined => {
+  if (value === undefined || value === null || value === '') return undefined;
+  const count = Number(value);
+  return Number.isFinite(count) && count >= 0 ? Math.trunc(count) : undefined;
+};
+
+const text = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() ? value.trim() : undefined;
+
+const appendNote = (notes: string | undefined, line: string) =>
+  notes ? `${notes}\n${line}` : line;
+
+/**
+ * Channex booking / revision attributes → OtaReservation. The booking key is `booking_id`
+ * (revisions) or `id` (bookings); unknown statuses are treated as a modification (upsert).
+ */
+export function mapChannexBooking(raw: ChannexBooking): OtaReservation {
+  const externalId = text(raw.booking_id) ?? text(raw.id);
+  if (!externalId)
+    throw new BadRequestException('Channex booking has no booking id');
+
+  const status =
+    raw.status === 'new' || raw.status === 'cancelled'
+      ? raw.status
+      : 'modified';
+  const customer: ChannexCustomer = raw.customer ?? {};
+  const roomList = Array.isArray(raw.rooms) ? raw.rooms : [];
+  const sumRooms = (key: 'adults' | 'children' | 'infants') => {
+    const counts = roomList
+      .map((room) => parseCount(room?.occupancy?.[key]))
+      .filter((count): count is number => count !== undefined);
+    return counts.length ? counts.reduce((a, b) => a + b, 0) : undefined;
+  };
+
+  const amount = parseAmount(raw.amount);
+  const otaName = text(raw.ota_name);
+  const otaCode = text(raw.ota_reservation_code);
+  const currency = text(raw.currency);
+  const arrivalHour = text(raw.arrival_hour);
+  const reference = [
+    `[Channex] ${otaName ?? 'OTA'}${otaCode ? ` #${otaCode}` : ''}`,
+    ...(amount !== undefined && currency ? [`${raw.amount} ${currency}`] : []),
+    ...(arrivalHour ? [`arrival ${arrivalHour}`] : []),
+  ].join(' · ');
+
+  return {
+    externalId,
+    revisionId: text(raw.booking_id) ? text(raw.id) : text(raw.revision_id),
+    channexPropertyId: text(raw.property_id),
+    status,
+    arrivalDate: text(raw.arrival_date),
+    departureDate: text(raw.departure_date),
+    amount,
+    customer: {
+      name:
+        [text(customer.name), text(customer.surname)]
+          .filter(Boolean)
+          .join(' ') || undefined,
+      email: text(customer.mail),
+      phone: text(customer.phone),
+    },
+    rooms: roomList.map((room) => ({
+      externalRoomId: text(room?.room_type_id),
+      amount: parseAmount(room?.amount),
+    })),
+    adults: parseCount(raw.occupancy?.adults) ?? sumRooms('adults'),
+    children: parseCount(raw.occupancy?.children) ?? sumRooms('children'),
+    infants: parseCount(raw.occupancy?.infants) ?? sumRooms('infants'),
+    source: otaName ?? 'channex',
+    notes: [text(raw.notes), reference].filter(Boolean).join('\n'),
+  };
+}
 
 @Injectable()
 export class OtaService {
@@ -35,6 +224,7 @@ export class OtaService {
   constructor(
     private readonly config: ConfigService,
     private readonly channexService: ChannexService,
+    private readonly dataSource: DataSource,
     @InjectRepository(OtaChannel)
     private readonly otaChannelRepo: Repository<OtaChannel>,
     @InjectRepository(OtaMapping)
@@ -43,10 +233,6 @@ export class OtaService {
     private readonly syncLogRepo: Repository<SyncLog>,
     @InjectRepository(RoomType)
     private readonly roomTypeRepo: Repository<RoomType>,
-    @InjectRepository(Guest)
-    private readonly guestRepo: Repository<Guest>,
-    @InjectRepository(Booking)
-    private readonly bookingRepo: Repository<Booking>,
   ) {}
 
   // ===== ACCESS CONTROL =====
@@ -54,52 +240,255 @@ export class OtaService {
   private assertPropertyAccess(propertyId: string, actor?: UserPayload) {
     if (!actor) return;
     if (actor.role === ROLE.ADMIN) return;
-    if (!actor.propertyId) throw new ForbiddenException('User is not assigned to any property');
-    if (actor.propertyId !== propertyId) throw new ForbiddenException('You do not have access to this property');
+    if (!actor.propertyId)
+      throw new ForbiddenException('User is not assigned to any property');
+    if (actor.propertyId !== propertyId)
+      throw new ForbiddenException('You do not have access to this property');
+  }
+
+  // ===== SECRETS =====
+
+  private maskSecret(value: string): string {
+    return value.length > 8 ? `${SECRET_MASK}${value.slice(-4)}` : SECRET_MASK;
+  }
+
+  private isMaskedSecret(value: unknown): boolean {
+    return typeof value === 'string' && value.startsWith(SECRET_MASK);
+  }
+
+  /** API view of a channel: secrets replaced by `****abcd` plus hasApiKey / hasWebhookSecret flags. */
+  private toPublicChannel<T extends OtaChannel>(channel: T) {
+    const raw = (
+      channel.credentials && typeof channel.credentials === 'object'
+        ? channel.credentials
+        : {}
+    ) as Credentials;
+    const credentials: Credentials = { ...raw };
+    for (const key of SECRET_CREDENTIAL_KEYS) {
+      const value = credentials[key];
+      if (typeof value === 'string' && value)
+        credentials[key] = this.maskSecret(value);
+    }
+    return {
+      ...channel,
+      credentials: channel.credentials ? credentials : channel.credentials,
+      hasApiKey: typeof raw.apiKey === 'string' && raw.apiKey.length > 0,
+      hasWebhookSecret:
+        typeof raw.webhookSecret === 'string' && raw.webhookSecret.length > 0,
+    };
+  }
+
+  /**
+   * Merges submitted credentials into the stored ones. Secrets sent back masked (or empty) keep
+   * their stored value; `null` removes a key.
+   */
+  private mergeCredentials(
+    existing: unknown,
+    incoming?: Credentials,
+  ): Credentials | undefined {
+    const current = (
+      existing && typeof existing === 'object' ? existing : undefined
+    ) as Credentials | undefined;
+    if (incoming === undefined) return current;
+    const merged: Credentials = { ...(current ?? {}) };
+    for (const [key, value] of Object.entries(incoming)) {
+      if (value === null) {
+        delete merged[key];
+        continue;
+      }
+      if (
+        SECRET_CREDENTIAL_KEYS.includes(key) &&
+        (value === undefined || value === '' || this.isMaskedSecret(value))
+      ) {
+        continue;
+      }
+      merged[key] = value;
+    }
+    return merged;
   }
 
   // ===== WEBHOOK SIGNATURE =====
 
   private normalizeWebhookSignature(signature?: string): string | undefined {
     if (!signature) return undefined;
-    return signature.replace(/^sha256=/i, '').trim().toLowerCase();
+    const normalized = signature
+      .replace(/^sha256=/i, '')
+      .trim()
+      .toLowerCase();
+    return normalized || undefined;
   }
 
   private resolveWebhookSecret(channel: OtaChannel): string | undefined {
-    const credentials = channel.credentials as Record<string, unknown> | undefined;
-    const perChannelSecret = typeof credentials?.webhookSecret === 'string' ? credentials.webhookSecret.trim() : '';
+    const credentials = channel.credentials as
+      | Record<string, unknown>
+      | undefined;
+    const perChannelSecret =
+      typeof credentials?.webhookSecret === 'string'
+        ? credentials.webhookSecret.trim()
+        : '';
     if (perChannelSecret) return perChannelSecret;
-    const envSecret = this.config.get<string>('OTA_WEBHOOK_SECRET') || this.config.get<string>('CHANNEX_WEBHOOK_SECRET') || '';
+    const envSecret =
+      this.config.get<string>('OTA_WEBHOOK_SECRET') ||
+      this.config.get<string>('CHANNEX_WEBHOOK_SECRET') ||
+      '';
     return envSecret.trim() || undefined;
   }
 
-  private isWebhookSignatureRequired(): boolean {
-    return this.config.get<string>('OTA_WEBHOOK_REQUIRE_SIGNATURE') === 'true';
+  private allowUnsignedWebhooks(): boolean {
+    return this.config.get<string>('OTA_WEBHOOK_ALLOW_UNSIGNED') === 'true';
   }
 
-  private verifyWebhookSignature(payload: unknown, signature: string, secret: string): boolean {
-    const normalized = this.normalizeWebhookSignature(signature);
-    if (!normalized) return false;
-    const expected = createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex').toLowerCase();
-    const providedBuffer = Buffer.from(normalized, 'utf8');
-    const expectedBuffer = Buffer.from(expected, 'utf8');
-    if (providedBuffer.length !== expectedBuffer.length) return false;
-    return timingSafeEqual(providedBuffer, expectedBuffer);
+  /** x-hmac-signature-256: one signature, or two (comma / space separated) during key rotation. */
+  private parseWebhookSignatures(header?: string): string[] {
+    if (!header) return [];
+    return header
+      .split(/[\s,]+/)
+      .map((part) => this.normalizeWebhookSignature(part))
+      .filter((part): part is string => !!part);
   }
 
-  private async resolveWebhookChannel(channelId?: string, channelType?: string, externalRoomId?: string) {
+  /** Constant-time comparison of hex signatures against the expected digest; true if ANY matches. */
+  private matchesAnySignature(signatures: string[], expected: Buffer): boolean {
+    let matched = false;
+    for (const signature of signatures) {
+      if (!/^[0-9a-f]{64}$/.test(signature)) continue;
+      if (timingSafeEqual(Buffer.from(signature, 'hex'), expected))
+        matched = true;
+    }
+    return matched;
+  }
+
+  /** x-hmac-timestamp must be unix epoch seconds within ±WEBHOOK_TOLERANCE_SECONDS of now. */
+  private assertFreshWebhookTimestamp(header?: string): string {
+    const timestamp = header?.trim();
+    if (!timestamp || !/^\d{1,12}$/.test(timestamp)) {
+      throw new UnauthorizedException(
+        'Missing or invalid x-hmac-timestamp header',
+      );
+    }
+    const skew = Math.abs(Date.now() / 1000 - Number(timestamp));
+    if (skew > WEBHOOK_TOLERANCE_SECONDS) {
+      throw new UnauthorizedException(
+        'Webhook timestamp is outside the allowed window',
+      );
+    }
+    return timestamp;
+  }
+
+  /**
+   * Channex signing: lowercase hex HMAC-SHA256 of `${x-hmac-timestamp}.${raw body}`.
+   * `allowLegacySignature` additionally accepts x-channex-signature / x-ota-signature
+   * (HMAC of the raw body only) — legacy custom format only.
+   * Signed requests are required unless OTA_WEBHOOK_ALLOW_UNSIGNED=true.
+   */
+  private authenticateWebhook(
+    channel: OtaChannel,
+    headers: OtaWebhookHeaders,
+    rawBody: Buffer | undefined,
+    allowLegacySignature: boolean,
+  ): WebhookSecurity {
+    const signatures = this.parseWebhookSignatures(headers.signature);
+    const legacySignatures = allowLegacySignature
+      ? this.parseWebhookSignatures(headers.legacySignature)
+      : [];
+    const hasSignature = signatures.length > 0 || legacySignatures.length > 0;
+    const secret = this.resolveWebhookSecret(channel);
+
+    if (hasSignature && secret) {
+      if (!rawBody?.length) {
+        throw new BadRequestException(
+          'Raw request body unavailable; cannot verify the webhook signature',
+        );
+      }
+      if (signatures.length > 0) {
+        const timestamp = this.assertFreshWebhookTimestamp(headers.timestamp);
+        const expected = createHmac('sha256', secret)
+          .update(`${timestamp}.`)
+          .update(rawBody)
+          .digest();
+        if (!this.matchesAnySignature(signatures, expected)) {
+          throw new UnauthorizedException('Invalid webhook signature');
+        }
+        return {
+          hasSignature: true,
+          verified: true,
+          missingSignatureAccepted: false,
+          scheme: 'hmac-sha256-timestamp',
+          ...(headers.keys ? { keys: headers.keys } : {}),
+        };
+      }
+      const expected = createHmac('sha256', secret).update(rawBody).digest();
+      if (!this.matchesAnySignature(legacySignatures, expected)) {
+        throw new UnauthorizedException('Invalid webhook signature');
+      }
+      return {
+        hasSignature: true,
+        verified: true,
+        missingSignatureAccepted: false,
+        scheme: 'legacy-body-hmac',
+      };
+    }
+    if (!this.allowUnsignedWebhooks()) {
+      throw new UnauthorizedException(
+        hasSignature
+          ? 'Webhook secret is not configured for this channel'
+          : 'Webhook signature is required',
+      );
+    }
+    this.logger.warn(
+      `Accepting unverified webhook for channel ${channel.id} (OTA_WEBHOOK_ALLOW_UNSIGNED=true)`,
+    );
+    return {
+      hasSignature,
+      verified: false,
+      missingSignatureAccepted: true,
+    };
+  }
+
+  /** The active Channex channel whose credentials.channexPropertyId is the webhook's property_id. */
+  private async resolveChannexWebhookChannel(
+    channexPropertyId?: string,
+  ): Promise<OtaChannel> {
+    if (!channexPropertyId)
+      throw new BadRequestException('Channex webhook has no property_id');
+    const channels = await this.otaChannelRepo.find({
+      where: { type: 'channex', isActive: true },
+      select: ['id', 'name', 'type', 'propertyId', 'credentials', 'isActive'],
+    });
+    const matches = channels.filter(
+      (channel) => this.channexPropertyIdOf(channel) === channexPropertyId,
+    );
+    if (matches.length === 0)
+      throw new BadRequestException('Integration not configured');
+    if (matches.length > 1) {
+      throw new BadRequestException(
+        `Channex property ${channexPropertyId} is linked to several active channels`,
+      );
+    }
+    return matches[0];
+  }
+
+  private async resolveWebhookChannel(
+    channelId?: string,
+    channelType?: string,
+    externalRoomId?: string,
+  ) {
     if (channelId) {
-      const byId = await this.otaChannelRepo.findOne({ where: { id: channelId, isActive: true } });
+      const byId = await this.otaChannelRepo.findOne({
+        where: { id: channelId, isActive: true },
+      });
       if (!byId) throw new BadRequestException('Integration not configured');
       return byId;
     }
-    if (!channelType) throw new BadRequestException('channelType required to resolve channel');
+    if (!channelType)
+      throw new BadRequestException('channelType required to resolve channel');
 
     const channels = await this.otaChannelRepo.find({
       where: { type: channelType, isActive: true },
       select: ['id', 'name', 'type', 'propertyId', 'credentials', 'isActive'],
     });
-    if (channels.length === 0) throw new BadRequestException('Integration not configured');
+    if (channels.length === 0)
+      throw new BadRequestException('Integration not configured');
     if (channels.length === 1) return channels[0];
 
     if (externalRoomId) {
@@ -109,195 +498,583 @@ export class OtaService {
       });
       if (mapping?.channel?.isActive) return mapping.channel;
     }
-    throw new BadRequestException('Ambiguous webhook channel, include channelId in payload');
+    throw new BadRequestException(
+      'Ambiguous webhook channel, include channelId in payload',
+    );
   }
 
-  // ===== BOOKING CODE GENERATION =====
+  // ===== HELPERS =====
 
   private generateChannexBookingCode(bookingId: string): string {
     return `CHX-${bookingId}`;
   }
 
-  private generateFallbackCode(): string {
-    return `CHX-${Date.now().toString(36).toUpperCase()}`;
+  private channexPropertyIdOf(channel: OtaChannel): string {
+    const credentials = channel.credentials as Credentials | undefined;
+    return text(credentials?.channexPropertyId) ?? '';
   }
 
-  // ===== GUEST FIND OR CREATE =====
-
-  private async findOrCreateGuest(propertyId: string, customer?: { name?: string; email?: string; phone?: string }): Promise<Guest> {
+  private async findOrCreateGuest(
+    manager: EntityManager,
+    propertyId: string,
+    customer?: { name?: string; email?: string; phone?: string },
+  ): Promise<Guest> {
     const name = customer?.name?.trim() || 'Khách OTA';
     const email = customer?.email?.trim() || undefined;
     const phone = customer?.phone?.trim() || undefined;
 
-    // Try to find by email or phone
     if (email) {
-      const byEmail = await this.guestRepo.findOne({ where: { email, propertyId } });
+      const byEmail = await manager.findOne(Guest, {
+        where: { email, propertyId },
+      });
       if (byEmail) return byEmail;
     }
     if (phone) {
-      const byPhone = await this.guestRepo.findOne({ where: { phone, propertyId } });
+      const byPhone = await manager.findOne(Guest, {
+        where: { phone, propertyId },
+      });
       if (byPhone) return byPhone;
     }
-
-    // Create new guest
-    const guest = this.guestRepo.create({ name, email, phone, propertyId });
-    return this.guestRepo.save(guest);
+    return manager.save(
+      manager.create(Guest, { name, email, phone, propertyId }),
+    );
   }
 
-  // ===== CHANNEX WEBHOOK HANDLER =====
+  /** OTA dates are calendar dates → instants at the property's check-in / check-out times. */
+  private async resolveOtaStay(
+    reservation: OtaReservation,
+    propertyId: string,
+  ) {
+    const checkInKey = reservation.arrivalDate
+      ? toDateKey(reservation.arrivalDate)
+      : undefined;
+    const checkOutKey = reservation.departureDate
+      ? toDateKey(reservation.departureDate)
+      : undefined;
+    if (!checkInKey || !checkOutKey || checkOutKey <= checkInKey) {
+      throw new BadRequestException(
+        `Invalid stay dates from OTA: ${reservation.arrivalDate} → ${reservation.departureDate}`,
+      );
+    }
+    const property = await this.dataSource.manager.findOne(Property, {
+      where: { id: propertyId },
+      select: ['id', 'checkInTime', 'checkOutTime'],
+    });
+    return stayFromDateKeys(checkInKey, checkOutKey, property);
+  }
 
-  async handleChannexWebhook(body: ChannexWebhookBody, channel: OtaChannel): Promise<{ success: boolean; action: string }> {
-    const { payload } = body;
-    const bookingCode = payload.booking_id
-      ? this.generateChannexBookingCode(payload.booking_id)
-      : this.generateFallbackCode();
+  /** External room types of the reservation → our room types through the channel mappings. */
+  private async resolveRequestedRooms(
+    channel: OtaChannel,
+    reservation: OtaReservation,
+  ): Promise<RequestedRoom[]> {
+    const mappings = await this.otaMappingRepo.find({
+      where: { channelId: channel.id },
+      relations: ['roomType'],
+    });
+    const requested: { externalId?: string; amount?: number }[] = reservation
+      .rooms.length
+      ? reservation.rooms.map((room) => ({
+          externalId: room.externalRoomId,
+          amount: room.amount,
+        }))
+      : [{ externalId: undefined, amount: undefined }];
 
-    const checkIn = new Date(`${payload.arrival_date}T14:00:00`);
-    const checkOut = new Date(`${payload.departure_date}T12:00:00`);
-    const totalAmount = parseFloat(payload.amount || '0') || 0;
+    return requested.map(({ externalId, amount }) => {
+      const mapping = externalId
+        ? mappings.find((m) => m.externalRoomId === externalId)
+        : mappings.length === 1
+          ? mappings[0]
+          : undefined;
+      return {
+        roomTypeId: mapping?.roomTypeId,
+        label:
+          mapping?.roomType?.name ||
+          (externalId
+            ? `unmapped room type ${externalId}`
+            : 'unknown room type'),
+        amount,
+      };
+    });
+  }
 
-    if (payload.status === 'new') {
-      // Check if booking already exists (idempotency)
-      const existing = await this.bookingRepo.findOne({ where: { bookingCode, propertyId: channel.propertyId } });
-      if (existing) {
-        this.logger.log(`Booking ${bookingCode} already exists — skipping creation`);
+  /** Assigns a free room of each requested type (shared availability rules); returns what couldn't be placed. */
+  private async allocateOtaRooms(
+    manager: EntityManager,
+    booking: Booking,
+    requested: RequestedRoom[],
+    totalAmount: number,
+  ): Promise<{ assigned: number; unassigned: string[] }> {
+    const nights = countNights(booking.checkIn, booking.checkOut);
+    const unassigned: string[] = [];
+    let assigned = 0;
+    for (const request of requested) {
+      if (!request.roomTypeId) {
+        unassigned.push(request.label);
+        continue;
+      }
+      // Rooms saved earlier in this transaction already count as busy for the next pick.
+      const [room] = await pickFreeRooms(
+        manager,
+        booking.propertyId,
+        request.roomTypeId,
+        booking.checkIn,
+        booking.checkOut,
+      );
+      if (!room) {
+        unassigned.push(request.label);
+        continue;
+      }
+      const roomTotal = request.amount ?? totalAmount / requested.length;
+      await manager.save(
+        manager.create(BookingRoom, {
+          bookingId: booking.id,
+          roomId: room.id,
+          priceAtBooking: round2(roomTotal / nights),
+        }),
+      );
+      assigned++;
+    }
+    return { assigned, unassigned };
+  }
+
+  private overbookingNote(unassigned: string[], conflicting: string[]): string {
+    const parts = [
+      ...(unassigned.length
+        ? [`no free room for ${unassigned.join(', ')}`]
+        : []),
+      ...(conflicting.length
+        ? [`room(s) ${conflicting.join(', ')} double-booked`]
+        : []),
+    ];
+    return `[OVERBOOKING ${new Date().toISOString()}] ${parts.join('; ')}`;
+  }
+
+  // ===== CHANNEX BOOKING IMPORT =====
+
+  /**
+   * Upserts a Channex booking / booking revision into our bookings (idempotent through the
+   * CHX-<channex booking id> code): new → create, modified → update (or create), cancelled → cancel.
+   */
+  async importChannexBooking(
+    channel: OtaChannel,
+    booking: ChannexBooking,
+  ): Promise<ChannexSyncResult> {
+    const reservation = mapChannexBooking(booking);
+    const expectedProperty = this.channexPropertyIdOf(channel);
+    if (
+      expectedProperty &&
+      reservation.channexPropertyId &&
+      reservation.channexPropertyId !== expectedProperty
+    ) {
+      throw new BadRequestException(
+        `Channex booking ${reservation.externalId} belongs to another Channex property`,
+      );
+    }
+    const bookingCode = this.generateChannexBookingCode(reservation.externalId);
+
+    if (reservation.status === 'cancelled')
+      return this.cancelOtaBooking(channel, bookingCode);
+    if (reservation.status === 'new')
+      return this.createOtaBooking(channel, reservation, bookingCode);
+    return this.modifyOtaBooking(channel, reservation, bookingCode);
+  }
+
+  private async createOtaBooking(
+    channel: OtaChannel,
+    reservation: OtaReservation,
+    bookingCode: string,
+  ): Promise<ChannexSyncResult> {
+    const stay = await this.resolveOtaStay(reservation, channel.propertyId);
+    const requested = await this.resolveRequestedRooms(channel, reservation);
+    const totalAmount = reservation.amount ?? 0;
+
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        const guest = await this.findOrCreateGuest(
+          manager,
+          channel.propertyId,
+          reservation.customer,
+        );
+        // Idempotency: the unique bookingCode index rejects a replayed reservation.
+        const booking = await manager.save(
+          manager.create(Booking, {
+            bookingCode,
+            checkIn: stay.checkIn,
+            checkOut: stay.checkOut,
+            status: BookingStatus.CONFIRMED,
+            source: reservation.source,
+            totalAmount,
+            paidAmount: 0,
+            remainingAmount: totalAmount,
+            adults: reservation.adults || 1,
+            children: reservation.children ?? 0,
+            infants: reservation.infants ?? 0,
+            notes: reservation.notes,
+            guestId: guest.id,
+            propertyId: channel.propertyId,
+          }),
+        );
+
+        const { unassigned } = await this.allocateOtaRooms(
+          manager,
+          booking,
+          requested,
+          totalAmount,
+        );
+        if (unassigned.length > 0) {
+          booking.notes = appendNote(
+            booking.notes,
+            this.overbookingNote(unassigned, []),
+          );
+          await manager.save(Booking, booking);
+          this.logger.warn(
+            `OTA booking ${bookingCode} saved WITHOUT a room for: ${unassigned.join(', ')}`,
+          );
+        } else {
+          this.logger.log(`Created booking ${bookingCode} from Channex`);
+        }
+        return {
+          success: true,
+          action: 'created',
+          bookingId: booking.id,
+          overbooked: unassigned.length > 0,
+          ...(unassigned.length ? { unassignedRoomTypes: unassigned } : {}),
+        };
+      });
+    } catch (error) {
+      if (isUniqueViolation(error, BOOKING_CODE_INDEX)) {
+        this.logger.log(
+          `Booking ${bookingCode} already exists — skipping creation`,
+        );
         return { success: true, action: 'already_exists' };
       }
+      throw error;
+    }
+  }
 
-      const guest = await this.findOrCreateGuest(channel.propertyId, payload.customer as any);
+  private async modifyOtaBooking(
+    channel: OtaChannel,
+    reservation: OtaReservation,
+    bookingCode: string,
+  ): Promise<ChannexSyncResult> {
+    const existing = await this.dataSource.manager.findOne(Booking, {
+      where: { bookingCode, propertyId: channel.propertyId },
+      select: ['id'],
+    });
+    if (!existing)
+      return this.createOtaBooking(channel, reservation, bookingCode);
 
-      const booking = this.bookingRepo.create({
-        bookingCode,
-        checkIn,
-        checkOut,
-        status: BookingStatus.CONFIRMED,
-        source: payload.ota_name || 'channex',
-        totalAmount,
-        paidAmount: 0,
-        adults: payload.guests?.adults || 1,
-        children: payload.guests?.children || 0,
-        notes: payload.notes || '',
-        guestId: guest.id,
-        propertyId: channel.propertyId,
+    const stay = await this.resolveOtaStay(reservation, channel.propertyId);
+    const requested = await this.resolveRequestedRooms(channel, reservation);
+    const totalAmount = reservation.amount;
+
+    return this.dataSource.transaction(async (manager) => {
+      const booking = await manager
+        .createQueryBuilder(Booking, 'booking')
+        .setLock('pessimistic_write')
+        .where('booking.id = :id', { id: existing.id })
+        .getOne();
+      if (!booking)
+        return {
+          success: true,
+          action: 'ignored',
+          reason: 'booking disappeared',
+        };
+      if (
+        ![
+          BookingStatus.PENDING,
+          BookingStatus.CONFIRMED,
+          BookingStatus.CHECKED_IN,
+        ].includes(booking.status)
+      ) {
+        return {
+          success: true,
+          action: 'ignored',
+          reason: `booking is ${booking.status}`,
+        };
+      }
+
+      booking.checkIn = stay.checkIn;
+      booking.checkOut = stay.checkOut;
+      if (reservation.adults) booking.adults = reservation.adults;
+      if (reservation.children !== undefined)
+        booking.children = reservation.children;
+      if (reservation.infants !== undefined)
+        booking.infants = reservation.infants;
+      await manager.save(Booking, booking);
+
+      const rooms = await manager.find(BookingRoom, {
+        where: { bookingId: booking.id },
       });
-      await this.bookingRepo.save(booking);
-      this.logger.log(`Created booking ${bookingCode} from Channex webhook`);
-      return { success: true, action: 'created' };
-    }
-
-    if (payload.status === 'modified') {
-      const existing = await this.bookingRepo.findOne({ where: { bookingCode, propertyId: channel.propertyId } });
-      if (!existing) {
-        // Treat as new if not found
-        return this.handleChannexWebhook({ ...body, payload: { ...payload, status: 'new' } }, channel);
+      let conflicting: string[] = [];
+      let unassigned: string[] = [];
+      if (rooms.length > 0) {
+        const roomIds = rooms.map((room) => room.roomId);
+        const locked = await lockPropertyRooms(manager, booking.propertyId, {
+          roomIds,
+        });
+        const busy = await findBusyRoomIds(
+          manager,
+          roomIds,
+          stay.checkIn,
+          stay.checkOut,
+          booking.id,
+        );
+        conflicting = locked
+          .filter((room) => busy.has(room.id))
+          .map((room) => room.roomNumber);
+        if (totalAmount !== undefined && totalAmount > 0) {
+          const nightly = round2(
+            totalAmount /
+              countNights(stay.checkIn, stay.checkOut) /
+              rooms.length,
+          );
+          await manager.update(
+            BookingRoom,
+            { bookingId: booking.id },
+            { priceAtBooking: nightly },
+          );
+        }
+      } else {
+        unassigned = (
+          await this.allocateOtaRooms(
+            manager,
+            booking,
+            requested,
+            totalAmount ?? Number(booking.totalAmount || 0),
+          )
+        ).unassigned;
       }
-      existing.checkIn = checkIn;
-      existing.checkOut = checkOut;
-      if (totalAmount > 0) existing.totalAmount = totalAmount;
-      await this.bookingRepo.save(existing);
-      this.logger.log(`Updated booking ${bookingCode} from Channex webhook`);
-      return { success: true, action: 'updated' };
-    }
 
-    if (payload.status === 'cancelled') {
-      const existing = await this.bookingRepo.findOne({ where: { bookingCode, propertyId: channel.propertyId } });
-      if (existing && existing.status !== BookingStatus.CANCELLED) {
-        existing.status = BookingStatus.CANCELLED;
-        existing.cancellationReason = 'Hủy từ kênh OTA (Channex)';
-        await this.bookingRepo.save(existing);
-        this.logger.log(`Cancelled booking ${bookingCode} from Channex webhook`);
+      if (conflicting.length || unassigned.length) {
+        booking.notes = appendNote(
+          booking.notes,
+          this.overbookingNote(unassigned, conflicting),
+        );
+        await manager.save(Booking, booking);
+        this.logger.warn(
+          `OTA modification of ${bookingCode} overbooks: ${[...unassigned, ...conflicting].join(', ')}`,
+        );
       }
-      return { success: true, action: 'cancelled' };
-    }
 
-    return { success: true, action: 'ignored' };
+      const hasRooms =
+        (await manager.count(BookingRoom, {
+          where: { bookingId: booking.id },
+        })) > 0;
+      const roomCharge =
+        !hasRooms && totalAmount !== undefined && totalAmount > 0
+          ? totalAmount
+          : await computeRoomCharge(manager, booking);
+      await applyBookingTotals(manager, booking.id, roomCharge);
+
+      this.logger.log(`Updated booking ${bookingCode} from Channex`);
+      return {
+        success: true,
+        action: 'updated',
+        bookingId: booking.id,
+        overbooked: conflicting.length > 0 || unassigned.length > 0,
+        ...(unassigned.length ? { unassignedRoomTypes: unassigned } : {}),
+        ...(conflicting.length ? { conflictingRooms: conflicting } : {}),
+      };
+    });
+  }
+
+  private async cancelOtaBooking(
+    channel: OtaChannel,
+    bookingCode: string,
+  ): Promise<ChannexSyncResult> {
+    return this.dataSource.transaction(async (manager) => {
+      const booking = await manager
+        .createQueryBuilder(Booking, 'booking')
+        .setLock('pessimistic_write')
+        .where('booking.bookingCode = :bookingCode', { bookingCode })
+        .andWhere('booking.propertyId = :propertyId', {
+          propertyId: channel.propertyId,
+        })
+        .getOne();
+      if (!booking) return { success: true, action: 'not_found' };
+      if (booking.status === BookingStatus.CANCELLED)
+        return { success: true, action: 'already_cancelled' };
+      if (!CANCELLABLE_BOOKING_STATUSES.includes(booking.status)) {
+        this.logger.warn(
+          `OTA cancellation of ${bookingCode} ignored: booking is ${booking.status}`,
+        );
+        return {
+          success: true,
+          action: 'cancel_ignored',
+          reason: `booking is ${booking.status}`,
+        };
+      }
+      applyBookingCancellation(booking, 'Hủy từ kênh OTA (Channex)');
+      await manager.save(Booking, booking);
+      this.logger.log(`Cancelled booking ${bookingCode} from Channex webhook`);
+      return { success: true, action: 'cancelled', bookingId: booking.id };
+    });
   }
 
   // ===== PROCESS WEBHOOK (entry point) =====
 
-  async processWebhook(body: any, signature?: string) {
-    // Detect Channex native format: has `event` + `payload` fields
-    if (body?.event && body?.payload) {
-      const channexBody = body as ChannexWebhookBody;
-      this.logger.log(`Received Channex webhook event: ${channexBody.event}`);
-
-      // Only handle reservation events
-      if (channexBody.event !== 'reservation') {
-        return { success: true, message: `Event ${channexBody.event} acknowledged` };
-      }
-
-      // Resolve channel — find active channex channel for the property
-      // Channex sends its own property_id in payload; we match by channel type
-      const channel = await this.resolveWebhookChannel(
-        undefined,
-        'channex',
-        channexBody.payload?.room_type_id,
+  /** Acks a revision; a failed ack never fails the import (Channex re-sends unacked revisions). */
+  private async ackChannexRevision(
+    channel: OtaChannel,
+    revisionId?: string,
+  ): Promise<RevisionAck | undefined> {
+    if (!revisionId) return undefined;
+    try {
+      await this.channexService.ackBookingRevision(channel, revisionId);
+      return { revisionId, acknowledged: true };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Failed to acknowledge Channex revision ${revisionId} for channel ${channel.id}: ${message}`,
       );
-      if (!channel) {
-        throw new BadRequestException(
-          'Could not resolve Channex channel for this webhook. Ensure the channel is configured and active.',
+      return { revisionId, acknowledged: false, error: message };
+    }
+  }
+
+  /** send_data=false webhooks carry no ids: import + ack the property's unacknowledged revisions. */
+  private async importChannexRevisionFeed(channel: OtaChannel) {
+    const revisions =
+      await this.channexService.pullBookingRevisionFeed(channel);
+    let imported = 0;
+    let failed = 0;
+    let acknowledged = 0;
+    const overbooked: string[] = [];
+    for (const revision of revisions) {
+      const externalId = String(revision.booking_id || revision.id);
+      try {
+        const result = await this.importChannexBooking(channel, revision);
+        imported++;
+        if (result.overbooked) overbooked.push(externalId);
+        const ack = await this.ackChannexRevision(channel, text(revision.id));
+        if (ack?.acknowledged) acknowledged++;
+      } catch (error: unknown) {
+        failed++;
+        this.logger.warn(
+          `Failed to import Channex revision ${revision.id} (booking ${externalId}): ${error instanceof Error ? error.message : String(error)}`,
         );
       }
+    }
+    return {
+      total: revisions.length,
+      imported,
+      failed,
+      acknowledged,
+      overbooked,
+    };
+  }
 
-      // Verify signature if present
-      const requiredSig = this.isWebhookSignatureRequired();
-      const secret = this.resolveWebhookSecret(channel);
-      const hasSig = !!this.normalizeWebhookSignature(signature);
+  /**
+   * Channex webhook: `{ event, payload: { booking_id, property_id, revision_id }, property_id }`.
+   * The channel is the one linked to the Channex property; booking events fetch the booking from
+   * the API (webhooks never carry the booking itself), import it and ack the revision.
+   */
+  private async processChannexWebhook(
+    body: ChannexWebhookBody,
+    headers: OtaWebhookHeaders,
+    rawBody?: Buffer,
+  ) {
+    const payload =
+      body.payload && typeof body.payload === 'object' ? body.payload : {};
+    this.logger.log(`Received Channex webhook event: ${body.event}`);
 
-      if (hasSig && secret) {
-        if (!this.verifyWebhookSignature(body, signature!, secret)) {
-          throw new BadRequestException('Invalid webhook signature');
-        }
-      } else if (requiredSig) {
-        throw new BadRequestException('Webhook signature is required');
+    const channel = await this.resolveChannexWebhookChannel(
+      text(body.property_id) ?? text(payload.property_id),
+    );
+    const security = this.authenticateWebhook(channel, headers, rawBody, false);
+
+    if (!CHANNEX_BOOKING_EVENTS.has(body.event)) {
+      return { success: true, message: `Event ${body.event} acknowledged` };
+    }
+
+    const bookingId = text(payload.booking_id);
+    const revisionId = text(payload.revision_id);
+    const syncLog = await this.syncLogRepo.save(
+      this.syncLogRepo.create({
+        channelId: channel.id,
+        action: `WEBHOOK_${body.event.toUpperCase()}`,
+        direction: SyncDirection.PULL,
+        status: SyncStatus.PENDING,
+        details: { event: body.event, bookingId, revisionId, security },
+      }),
+    );
+
+    const startTime = Date.now();
+    try {
+      if (!bookingId && !revisionId) {
+        const feed = await this.importChannexRevisionFeed(channel);
+        syncLog.status =
+          feed.failed > 0 ? SyncStatus.FAILED : SyncStatus.SUCCESS;
+        syncLog.duration = Date.now() - startTime;
+        syncLog.details = { ...syncLog.details, source: 'revision_feed', feed };
+        await this.syncLogRepo.save(syncLog);
+        return { success: true, action: 'feed_processed', ...feed };
       }
 
-      const syncLog = await this.syncLogRepo.save(
-        this.syncLogRepo.create({
-          channelId: channel.id,
-          action: `WEBHOOK_${channexBody.payload?.status?.toUpperCase() || 'UNKNOWN'}`,
-          direction: SyncDirection.PULL,
-          status: SyncStatus.PENDING,
-          details: { event: channexBody.event },
-        }),
+      // Latest state of the booking (robust to out-of-order webhooks), else the notified revision
+      const booking = bookingId
+        ? await this.channexService.getBooking(channel, bookingId)
+        : await this.channexService.getBookingRevision(
+            channel,
+            revisionId as string,
+          );
+      const result = await this.importChannexBooking(channel, booking);
+      const ack = await this.ackChannexRevision(
+        channel,
+        revisionId ?? mapChannexBooking(booking).revisionId,
       );
 
-      const startTime = Date.now();
-      try {
-        const result = await this.handleChannexWebhook(channexBody, channel);
-        syncLog.status = SyncStatus.SUCCESS;
-        syncLog.duration = Date.now() - startTime;
-        syncLog.details = { ...syncLog.details, result };
-        await this.syncLogRepo.save(syncLog);
-        return { success: true, action: result.action };
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
-        syncLog.status = SyncStatus.FAILED;
-        syncLog.details = { ...syncLog.details, error: message };
-        syncLog.duration = Date.now() - startTime;
-        await this.syncLogRepo.save(syncLog);
-        throw new BadRequestException(message);
-      }
+      syncLog.status = SyncStatus.SUCCESS;
+      syncLog.duration = Date.now() - startTime;
+      syncLog.details = { ...syncLog.details, result, ack };
+      await this.syncLogRepo.save(syncLog);
+      return {
+        success: true,
+        action: result.action,
+        overbooked: result.overbooked ?? false,
+        acknowledged: ack?.acknowledged ?? false,
+      };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      syncLog.status = SyncStatus.FAILED;
+      syncLog.details = { ...syncLog.details, error: message };
+      syncLog.duration = Date.now() - startTime;
+      await this.syncLogRepo.save(syncLog);
+      throw new BadRequestException(message);
+    }
+  }
+
+  async processWebhook(
+    body: unknown,
+    headers: OtaWebhookHeaders = {},
+    rawBody?: Buffer,
+  ) {
+    const envelope = (body ?? {}) as Partial<ChannexWebhookBody>;
+    // Channex native format: has an `event` (payload is omitted when send_data=false)
+    if (typeof envelope.event === 'string' && envelope.event) {
+      return this.processChannexWebhook(
+        envelope as ChannexWebhookBody,
+        headers,
+        rawBody,
+      );
     }
 
     // Legacy custom format: { channelType, reservationId, externalRoomId, status }
     const payload = body as OtaWebhookDto;
-    if (!payload.channelType || !payload.reservationId) {
+    if (!payload?.channelType || !payload?.reservationId) {
       throw new BadRequestException('Invalid webhook payload format');
     }
 
-    this.logger.log(`Received legacy webhook from ${payload.channelType} for ${payload.reservationId}`);
-    const channel = await this.resolveWebhookChannel(payload.channelId, payload.channelType, payload.externalRoomId);
-
-    const requiredSig = this.isWebhookSignatureRequired();
-    const secret = this.resolveWebhookSecret(channel);
-    const hasSig = !!this.normalizeWebhookSignature(signature);
-
-    if (hasSig && secret && !this.verifyWebhookSignature(payload, signature!, secret)) {
-      throw new BadRequestException('Invalid webhook signature');
-    } else if (requiredSig && !hasSig) {
-      throw new BadRequestException('Webhook signature is required');
-    }
+    this.logger.log(
+      `Received legacy webhook from ${payload.channelType} for ${payload.reservationId}`,
+    );
+    const channel = await this.resolveWebhookChannel(
+      payload.channelId,
+      payload.channelType,
+      payload.externalRoomId,
+    );
+    const security = this.authenticateWebhook(channel, headers, rawBody, true);
 
     const syncLog = await this.syncLogRepo.save(
       this.syncLogRepo.create({
@@ -305,17 +1082,25 @@ export class OtaService {
         action: `WEBHOOK_${payload.status}`,
         direction: SyncDirection.PULL,
         status: SyncStatus.PENDING,
-        details: { payload },
+        details: { payload, security },
       }),
     );
     const startTime = Date.now();
     try {
       const mapping = await this.otaMappingRepo.findOne({
-        where: { channelId: channel.id, externalRoomId: payload.externalRoomId },
+        where: {
+          channelId: channel.id,
+          externalRoomId: payload.externalRoomId,
+        },
         relations: ['roomType'],
       });
-      if (!mapping) throw new Error(`Room mapping not found for externalRoomId: ${payload.externalRoomId}`);
-      this.logger.log(`Processed mapping: internal RoomType ${mapping.roomType.name}`);
+      if (!mapping)
+        throw new Error(
+          `Room mapping not found for externalRoomId: ${payload.externalRoomId}`,
+        );
+      this.logger.log(
+        `Processed mapping: internal RoomType ${mapping.roomType.name}`,
+      );
       syncLog.status = SyncStatus.SUCCESS;
       syncLog.duration = Date.now() - startTime;
       await this.syncLogRepo.save(syncLog);
@@ -332,145 +1117,286 @@ export class OtaService {
 
   // ===== PUSH ARI =====
 
-  async pushChannelARI(channelId: string, body: PushAriBodyDto, actor: UserPayload) {
-    const channel = await this.findChannelById(channelId, actor);
+  /**
+   * Per-night availability (sellable rooms − distinct booked rooms) for each mapped room type,
+   * with consecutive equal nights compressed into date ranges (`POST /availability` values), plus
+   * the room type's base price for mappings that carry a Channex rate plan (`POST /restrictions`).
+   * The channel-level rate plan id is only used when there is a single mapped room type, since a
+   * Channex rate plan belongs to exactly one room type.
+   */
+  async buildAriValues(
+    channel: OtaChannel,
+    mappings: OtaMapping[],
+    options: {
+      channexPropertyId: string;
+      channexRatePlanId?: string;
+      fromKey: string;
+      toKey: string;
+    },
+  ): Promise<{
+    availability: ChannexAvailabilityValue[];
+    restrictions: ChannexRestrictionValue[];
+    /** Room types whose rate was not pushed, with the reason */
+    ratesSkipped: string[];
+  }> {
+    const manager = this.dataSource.manager;
+    const availability: ChannexAvailabilityValue[] = [];
+    const restrictions: ChannexRestrictionValue[] = [];
+    const ratesSkipped: string[] = [];
+    const mapped = mappings.filter((mapping) => mapping.externalRoomId);
+    const fallbackRatePlanId =
+      mapped.length === 1 ? text(options.channexRatePlanId) : undefined;
 
-    const mappings = await this.otaMappingRepo.find({
-      where: { channelId },
-      relations: ['roomType'],
-    });
-
-    if (mappings.length === 0) {
-      throw new BadRequestException('No room mappings configured for this channel. Please add mappings first.');
-    }
-
-    const credentials = channel.credentials as Record<string, string> | undefined;
-    const channexPropertyId = body.channexPropertyId || credentials?.channexPropertyId || '';
-    const channexRatePlanId = body.channexRatePlanId || credentials?.channexRatePlanId || '';
-
-    if (!channexPropertyId) {
-      throw new BadRequestException('channexPropertyId is required (set in credentials or pass in request body)');
-    }
-
-    const dateFrom = body.dateFrom || format(new Date(), 'yyyy-MM-dd');
-    const dateTo = body.dateTo || format(addDays(new Date(), 90), 'yyyy-MM-dd');
-
-    // Calculate availability for each mapped room type
-    const values: ChannexAriValue[] = [];
-    for (const mapping of mappings) {
-      if (!mapping.externalRoomId) continue;
-
-      // Load room type with rooms relation to count total rooms
+    for (const mapping of mapped) {
+      const externalRoomId = mapping.externalRoomId as string;
       const roomType = await this.roomTypeRepo.findOne({
-        where: { id: mapping.roomTypeId },
-        relations: ['rooms'],
+        where: { id: mapping.roomTypeId, propertyId: channel.propertyId },
       });
-      const totalRooms = roomType?.rooms?.filter((r: any) => r.isActive !== false).length ?? 1;
+      if (!roomType) continue;
 
-      // Count confirmed/checked-in bookings overlapping dateFrom–dateTo for THIS room type
-      const bookedCount = await this.bookingRepo
-        .createQueryBuilder('b')
-        .innerJoin('b.rooms', 'br')
-        .innerJoin('br.room', 'room')
-        .where('b.propertyId = :propertyId', { propertyId: channel.propertyId })
-        .andWhere('room.roomTypeId = :roomTypeId', { roomTypeId: mapping.roomTypeId })
-        .andWhere('b.status IN (:...statuses)', {
-          statuses: [BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN],
-        })
-        .andWhere('b."checkIn" < :dateTo', { dateTo: new Date(dateTo) })
-        .andWhere('b."checkOut" > :dateFrom', { dateFrom: new Date(dateFrom) })
-        .getCount();
-
-      const availability = Math.max(0, totalRooms - bookedCount);
-
-      values.push({
-        property_id: channexPropertyId,
-        room_type_id: mapping.externalRoomId,
-        rate_plan_id: mapping.externalRateId || channexRatePlanId || undefined,
-        date_from: dateFrom,
-        date_to: dateTo,
-        availability,
-        rate: roomType?.basePrice ? roomType.basePrice.toFixed(2) : undefined,
-        closed: false,
+      const rooms = await manager.find(Room, {
+        where: { roomTypeId: roomType.id },
+        select: ['id', 'status'],
       });
+      const sellable = rooms.filter(
+        (room) => !OUT_OF_SERVICE_ROOM_STATUSES.includes(room.status),
+      );
+      const booked = await countBookedRoomsByNight(
+        manager,
+        sellable.map((room) => room.id),
+        options.fromKey,
+        options.toKey,
+      );
+
+      const base = {
+        property_id: options.channexPropertyId,
+        room_type_id: externalRoomId,
+      };
+      let rangeStart = options.fromKey;
+      let rangeValue: number | undefined;
+      const nights = diffDateKeys(options.fromKey, options.toKey);
+      for (let i = 0; i <= nights; i++) {
+        const key = addDaysToKey(options.fromKey, i);
+        const free = Math.max(0, sellable.length - (booked.get(key) ?? 0));
+        if (rangeValue === undefined) {
+          rangeValue = free;
+        } else if (free !== rangeValue) {
+          availability.push({
+            ...base,
+            date_from: rangeStart,
+            date_to: addDaysToKey(key, -1),
+            availability: rangeValue,
+          });
+          rangeStart = key;
+          rangeValue = free;
+        }
+      }
+      if (rangeValue !== undefined) {
+        availability.push({
+          ...base,
+          date_from: rangeStart,
+          date_to: options.toKey,
+          availability: rangeValue,
+        });
+      }
+
+      const label = roomType.name || externalRoomId;
+      const ratePlanId = text(mapping.externalRateId) ?? fallbackRatePlanId;
+      const basePrice = Number(roomType.basePrice);
+      if (!ratePlanId) {
+        ratesSkipped.push(`${label}: no rate plan id on the mapping`);
+      } else if (!Number.isFinite(basePrice) || basePrice <= 0) {
+        ratesSkipped.push(`${label}: base price must be greater than 0`);
+      } else {
+        restrictions.push({
+          property_id: options.channexPropertyId,
+          rate_plan_id: ratePlanId,
+          date_from: options.fromKey,
+          date_to: options.toKey,
+          rate: basePrice.toFixed(2),
+        });
+      }
+    }
+    return { availability, restrictions, ratesSkipped };
+  }
+
+  async pushChannelARI(
+    channelId: string,
+    body: PushAriBodyDto,
+    actor: UserPayload,
+  ) {
+    const channel = await this.getChannelForActor(channelId, actor);
+    if (channel.type !== 'channex') {
+      throw new BadRequestException(
+        'Push ARI is only supported for Channex channels',
+      );
     }
 
-    if (values.length === 0) {
-      throw new BadRequestException('No mappings with externalRoomId found. Set externalRoomId on mappings first.');
+    const mappings = await this.otaMappingRepo.find({ where: { channelId } });
+    if (mappings.length === 0) {
+      throw new BadRequestException(
+        'No room mappings configured for this channel. Please add mappings first.',
+      );
     }
 
-    return this.channexService.pushAvailability(channel, values);
+    const credentials = channel.credentials as Credentials | undefined;
+    const channexPropertyId =
+      text(body.channexPropertyId) ?? this.channexPropertyIdOf(channel);
+    const channexRatePlanId =
+      text(body.channexRatePlanId) ?? text(credentials?.channexRatePlanId);
+    if (!channexPropertyId) {
+      throw new BadRequestException(
+        'channexPropertyId is required (set in credentials or pass in request body)',
+      );
+    }
+
+    // Channex rejects past dates: the window never starts before today (Vietnam time)
+    const today = vnToday();
+    const requestedFrom = body.dateFrom ? toDateKey(body.dateFrom) : today;
+    if (!requestedFrom)
+      throw new BadRequestException('dateFrom is not a valid date');
+    const fromKey = requestedFrom < today ? today : requestedFrom;
+    const toKey = body.dateTo
+      ? toDateKey(body.dateTo)
+      : addDaysToKey(fromKey, DEFAULT_ARI_DAYS);
+    if (!toKey) throw new BadRequestException('dateTo is not a valid date');
+    if (toKey < requestedFrom)
+      throw new BadRequestException('dateTo must not be before dateFrom');
+    if (toKey < fromKey) {
+      throw new BadRequestException(
+        'ARI range is entirely in the past; Channex only accepts today or later',
+      );
+    }
+    if (diffDateKeys(fromKey, toKey) > MAX_ARI_DAYS) {
+      throw new BadRequestException(
+        `ARI range cannot exceed ${MAX_ARI_DAYS} days`,
+      );
+    }
+
+    const { availability, restrictions, ratesSkipped } =
+      await this.buildAriValues(channel, mappings, {
+        channexPropertyId,
+        channexRatePlanId,
+        fromKey,
+        toKey,
+      });
+    if (availability.length === 0) {
+      throw new BadRequestException(
+        'No mappings with externalRoomId found. Set externalRoomId on mappings first.',
+      );
+    }
+
+    const window = { dateFrom: fromKey, dateTo: toKey, triggeredBy: actor.id };
+    const availabilityResult = await this.channexService.pushAvailability(
+      channel,
+      availability,
+      {
+        ...window,
+        rates:
+          restrictions.length > 0
+            ? `pushed separately for ${restrictions.length} rate plan(s)`
+            : `not pushed: ${ratesSkipped.join('; ') || 'no rate plan id'}`,
+      },
+    );
+    const ratesResult =
+      restrictions.length > 0
+        ? await this.channexService.pushRestrictions(channel, restrictions, {
+            ...window,
+            ...(ratesSkipped.length ? { ratesSkipped } : {}),
+          })
+        : undefined;
+
+    return {
+      success: availabilityResult.success && (ratesResult?.success ?? true),
+      dateFrom: fromKey,
+      dateTo: toKey,
+      availability: availabilityResult,
+      rates: ratesResult
+        ? { pushed: true, ...ratesResult }
+        : { pushed: false, success: false, values: 0 },
+      ...(ratesSkipped.length ? { ratesSkipped } : {}),
+    };
   }
 
   // ===== PULL & SYNC RESERVATIONS =====
 
+  /** Pulls the Channex property's bookings (stays not yet over) and upserts them. */
   async pullAndSyncReservations(channelId: string, actor: UserPayload) {
-    const channel = await this.findChannelById(channelId, actor);
+    const channel = await this.getChannelForActor(channelId, actor);
 
     if (channel.type !== 'channex') {
-      throw new BadRequestException('Pull reservations is only supported for Channex channels');
+      throw new BadRequestException(
+        'Pull reservations is only supported for Channex channels',
+      );
     }
 
+    const departureFrom = vnToday();
     const syncLog = await this.syncLogRepo.save(
       this.syncLogRepo.create({
         channelId: channel.id,
         action: 'PULL_RESERVATIONS',
         direction: SyncDirection.PULL,
         status: SyncStatus.PENDING,
+        details: { triggeredBy: actor.id, departureFrom },
       }),
     );
 
     const startTime = Date.now();
     try {
-      const reservations = await this.channexService.pullReservations(channel);
+      const reservations = await this.channexService.pullBookings(channel, {
+        'filter[departure_date][gte]': departureFrom,
+      });
       let created = 0;
       let updated = 0;
       let ignored = 0;
+      let failed = 0;
+      const overbooked: string[] = [];
 
-      for (const raw of reservations) {
-        const res = raw as any;
+      for (const booking of reservations) {
+        const externalId = String(booking.booking_id || booking.id);
         try {
-          const result = await this.handleChannexWebhook(
-            {
-              event: 'reservation',
-              payload: {
-                id: res.id,
-                booking_id: res.booking_id || res.id,
-                arrival_date: res.arrival_date,
-                departure_date: res.departure_date,
-                status: res.status === 'cancelled' ? 'cancelled' : res.status === 'new' ? 'new' : 'modified',
-                amount: res.amount?.toString(),
-                currency: res.currency,
-                customer: res.customer,
-                guests: res.guests,
-                notes: res.notes,
-                ota_name: res.ota_name,
-              },
-            },
-            channel,
-          );
+          const result = await this.importChannexBooking(channel, booking);
           if (result.action === 'created') created++;
           else if (result.action === 'updated') updated++;
           else ignored++;
+          if (result.overbooked) overbooked.push(externalId);
         } catch (e) {
-          this.logger.warn(`Failed to process reservation ${(raw as any).id}: ${e}`);
-          ignored++;
+          this.logger.warn(
+            `Failed to process reservation ${externalId}: ${e instanceof Error ? e.message : String(e)}`,
+          );
+          failed++;
         }
       }
 
+      const lastSyncAt = new Date();
       syncLog.status = SyncStatus.SUCCESS;
       syncLog.duration = Date.now() - startTime;
-      syncLog.details = { total: reservations.length, created, updated, ignored };
+      syncLog.details = {
+        ...syncLog.details,
+        total: reservations.length,
+        created,
+        updated,
+        ignored,
+        failed,
+        overbooked,
+      };
       await this.syncLogRepo.save(syncLog);
+      await this.otaChannelRepo.update(channel.id, { lastSyncAt });
 
-      channel.lastSyncAt = new Date();
-      await this.otaChannelRepo.save(channel);
-
-      return { success: true, total: reservations.length, created, updated, ignored };
+      return {
+        success: true,
+        total: reservations.length,
+        created,
+        updated,
+        ignored,
+        failed,
+        overbooked,
+        lastSyncAt,
+      };
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       syncLog.status = SyncStatus.FAILED;
-      syncLog.details = { error: message };
+      syncLog.details = { ...syncLog.details, error: message };
       syncLog.duration = Date.now() - startTime;
       await this.syncLogRepo.save(syncLog);
       throw error;
@@ -479,16 +1405,11 @@ export class OtaService {
 
   // ===== OTA CHANNELS CRUD =====
 
-  findAllChannels(propertyId: string, actor?: UserPayload) {
-    this.assertPropertyAccess(propertyId, actor);
-    return this.otaChannelRepo.find({
-      where: { propertyId },
-      relations: ['otaMappings'],
-      order: { createdAt: 'DESC' },
-    });
-  }
-
-  async findChannelById(id: string, actor?: UserPayload) {
+  /** Raw channel (with secrets) for internal use, after the property access check. */
+  private async getChannelForActor(
+    id: string,
+    actor?: UserPayload,
+  ): Promise<OtaChannel> {
     const channel = await this.otaChannelRepo.findOne({
       where: { id },
       relations: ['otaMappings', 'otaMappings.roomType'],
@@ -498,81 +1419,143 @@ export class OtaService {
     return channel;
   }
 
-  createChannel(dto: CreateOtaChannelDto, actor?: UserPayload) {
-    this.assertPropertyAccess(dto.propertyId, actor);
-    const channel = this.otaChannelRepo.create(dto);
-    if (channel.isActive) channel.lastSyncAt = new Date();
-    return this.otaChannelRepo.save(channel);
+  async findAllChannels(propertyId: string, actor?: UserPayload) {
+    this.assertPropertyAccess(propertyId, actor);
+    const channels = await this.otaChannelRepo.find({
+      where: { propertyId },
+      relations: ['otaMappings'],
+      order: { createdAt: 'DESC' },
+    });
+    return channels.map((channel) => this.toPublicChannel(channel));
   }
 
-  async updateChannel(id: string, dto: UpdateOtaChannelDto, actor?: UserPayload) {
-    await this.findChannelById(id, actor);
-    await this.otaChannelRepo.update(id, dto as any);
+  async findChannelById(id: string, actor?: UserPayload) {
+    return this.toPublicChannel(await this.getChannelForActor(id, actor));
+  }
+
+  async createChannel(dto: CreateOtaChannelDto, actor?: UserPayload) {
+    this.assertPropertyAccess(dto.propertyId, actor);
+    const channel = this.otaChannelRepo.create({
+      ...dto,
+      credentials: this.mergeCredentials(undefined, dto.credentials),
+    });
+    if (channel.isActive) channel.lastSyncAt = new Date();
+    return this.toPublicChannel(await this.otaChannelRepo.save(channel));
+  }
+
+  async updateChannel(
+    id: string,
+    dto: UpdateOtaChannelDto,
+    actor?: UserPayload,
+  ) {
+    const channel = await this.getChannelForActor(id, actor);
+    const changes: Partial<OtaChannel> = {};
+    if (dto.name !== undefined) changes.name = dto.name;
+    if (dto.isActive !== undefined) changes.isActive = dto.isActive;
+    if (dto.credentials !== undefined)
+      changes.credentials = this.mergeCredentials(
+        channel.credentials,
+        dto.credentials,
+      );
+    if (Object.keys(changes).length > 0)
+      await this.otaChannelRepo.update(id, changes);
     return this.findChannelById(id, actor);
   }
 
   async deleteChannel(id: string, actor?: UserPayload) {
-    const channel = await this.findChannelById(id, actor);
-    return this.otaChannelRepo.remove(channel);
+    const channel = await this.getChannelForActor(id, actor);
+    const removed = await this.otaChannelRepo.remove(channel);
+    return this.toPublicChannel(removed);
   }
 
+  /** Manual refresh = a real reservation pull (no fake SUCCESS log). */
   async refreshChannel(id: string, actor: UserPayload) {
-    const channel = await this.findChannelById(id, actor);
-    channel.lastSyncAt = new Date();
-    await this.otaChannelRepo.save(channel);
-
-    const log = this.syncLogRepo.create({
-      channelId: channel.id,
-      action: 'MANUAL_REFRESH',
-      direction: SyncDirection.PULL,
-      status: SyncStatus.SUCCESS,
-      details: { triggeredBy: actor.id },
-      duration: 0,
-    });
-    await this.syncLogRepo.save(log);
-    return { success: true, lastSyncAt: channel.lastSyncAt };
+    const channel = await this.getChannelForActor(id, actor);
+    if (channel.type !== 'channex') {
+      throw new BadRequestException(
+        `Manual refresh is not supported for "${channel.type}" channels`,
+      );
+    }
+    return this.pullAndSyncReservations(id, actor);
   }
 
   // ===== OTA MAPPINGS =====
 
   async createMapping(dto: CreateOtaMappingDto, actor?: UserPayload) {
-    const channel = await this.otaChannelRepo.findOne({ where: { id: dto.channelId }, select: ['id', 'propertyId'] });
+    const channel = await this.otaChannelRepo.findOne({
+      where: { id: dto.channelId },
+      select: ['id', 'propertyId'],
+    });
     if (!channel) throw new NotFoundException('OTA Channel not found');
     this.assertPropertyAccess(channel.propertyId, actor);
 
-    const roomType = await this.roomTypeRepo.findOne({ where: { id: dto.roomTypeId, propertyId: channel.propertyId }, select: ['id', 'propertyId'] });
-    if (!roomType) throw new BadRequestException('Room type not found in the same property as channel');
+    const roomType = await this.roomTypeRepo.findOne({
+      where: { id: dto.roomTypeId, propertyId: channel.propertyId },
+      select: ['id', 'propertyId'],
+    });
+    if (!roomType)
+      throw new BadRequestException(
+        'Room type not found in the same property as channel',
+      );
 
-    const existingPair = await this.otaMappingRepo.findOne({ where: { channelId: dto.channelId, roomTypeId: dto.roomTypeId }, select: ['id'] });
-    if (existingPair) throw new BadRequestException('This room type is already mapped');
+    const existingPair = await this.otaMappingRepo.findOne({
+      where: { channelId: dto.channelId, roomTypeId: dto.roomTypeId },
+      select: ['id'],
+    });
+    if (existingPair)
+      throw new BadRequestException('This room type is already mapped');
 
     const externalRoomId = dto.externalRoomId?.trim();
     if (externalRoomId) {
-      const existingExternal = await this.otaMappingRepo.findOne({ where: { channelId: dto.channelId, externalRoomId }, select: ['id'] });
-      if (existingExternal) throw new BadRequestException('This external room id is already mapped in channel');
+      const existingExternal = await this.otaMappingRepo.findOne({
+        where: { channelId: dto.channelId, externalRoomId },
+        select: ['id'],
+      });
+      if (existingExternal)
+        throw new BadRequestException(
+          'This external room id is already mapped in channel',
+        );
     }
 
-    const mapping = this.otaMappingRepo.create({ ...dto, externalRoomId, externalRateId: dto.externalRateId?.trim() });
+    const mapping = this.otaMappingRepo.create({
+      ...dto,
+      externalRoomId,
+      externalRateId: dto.externalRateId?.trim(),
+    });
     return this.otaMappingRepo.save(mapping);
   }
 
   async deleteMapping(id: string, actor?: UserPayload) {
-    const mapping = await this.otaMappingRepo.findOne({ where: { id }, relations: ['channel'] });
+    const mapping = await this.otaMappingRepo.findOne({
+      where: { id },
+      relations: ['channel'],
+    });
     if (!mapping) throw new NotFoundException('Mapping not found');
     this.assertPropertyAccess(mapping.channel.propertyId, actor);
-    return this.otaMappingRepo.remove(mapping);
+    const removed = await this.otaMappingRepo.remove(mapping);
+    return { ...removed, channel: this.toPublicChannel(mapping.channel) };
   }
 
   // ===== SYNC LOGS =====
 
   async getSyncLogs(channelId: string, limit = 50, actor?: UserPayload) {
-    const channel = await this.otaChannelRepo.findOne({ where: { id: channelId }, select: ['id', 'propertyId'] });
+    const channel = await this.otaChannelRepo.findOne({
+      where: { id: channelId },
+      select: ['id', 'propertyId'],
+    });
     if (!channel) throw new NotFoundException('OTA Channel not found');
     this.assertPropertyAccess(channel.propertyId, actor);
 
     const parsedLimit = Number(limit);
-    const safeLimit = Math.min(200, Math.max(1, Number.isFinite(parsedLimit) ? Math.trunc(parsedLimit) : 50));
+    const safeLimit = Math.min(
+      200,
+      Math.max(1, Number.isFinite(parsedLimit) ? Math.trunc(parsedLimit) : 50),
+    );
 
-    return this.syncLogRepo.find({ where: { channelId }, order: { timestamp: 'DESC' }, take: safeLimit });
+    return this.syncLogRepo.find({
+      where: { channelId },
+      order: { timestamp: 'DESC' },
+      take: safeLimit,
+    });
   }
 }

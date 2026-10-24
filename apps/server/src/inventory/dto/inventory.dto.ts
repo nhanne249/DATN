@@ -5,9 +5,30 @@ import {
   IsOptional,
   IsBoolean,
   IsEnum,
+  Max,
   Min,
+  ValidateBy,
+  ValidationArguments,
 } from 'class-validator';
 import { InventoryTransactionType } from '../entities/inventory-transaction.entity';
+
+// decimal(12, 3) stock columns
+const MAX_QUANTITY = 999_999_999;
+
+/** IN / OUT need a quantity > 0; ADJUSTMENT sets the absolute stock, so 0 is allowed. */
+const IsTransactionQuantity = () =>
+  ValidateBy({
+    name: 'isTransactionQuantity',
+    validator: {
+      validate: (value: unknown, args?: ValidationArguments) => {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+        const { type } = (args?.object ?? {}) as { type?: InventoryTransactionType };
+        return type === InventoryTransactionType.ADJUSTMENT ? value >= 0 : value > 0;
+      },
+      defaultMessage: () =>
+        'quantity must be greater than 0 (0 is only allowed for ADJUSTMENT)',
+    },
+  });
 
 export class CreateInventoryItemDto {
   @ApiProperty()
@@ -98,9 +119,10 @@ export class CreateInventoryTransactionDto {
   @IsEnum(InventoryTransactionType)
   type: InventoryTransactionType;
 
-  @ApiProperty()
-  @IsNumber()
-  @Min(0.01)
+  @ApiProperty({ description: '> 0 for IN/OUT; new absolute stock (>= 0) for ADJUSTMENT' })
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @IsTransactionQuantity()
+  @Max(MAX_QUANTITY)
   quantity: number;
 
   @ApiProperty({ required: false })

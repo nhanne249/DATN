@@ -13,6 +13,7 @@ import { format } from 'date-fns';
 import { vi } from 'date-fns/locale';
 import { Trash2, Edit2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { formatMoney } from '@/lib/format';
 
 interface ExpenseTableProps {
   expenses: Expense[];
@@ -46,7 +47,7 @@ export function ExpenseTable({ expenses, onEdit, onDelete }: ExpenseTableProps) 
               </TableCell>
               <TableCell className="text-gray-600">{exp.title || exp.description}</TableCell>
               <TableCell className="text-right text-rose-400 font-bold whitespace-nowrap">
-                -{exp.amount.toLocaleString('vi-VN')}₫
+                -{formatMoney(exp.amount)}₫
               </TableCell>
               <TableCell className="text-gray-500 text-sm">
                 {format(new Date(exp.date), 'dd/MM/yyyy', { locale: vi })}

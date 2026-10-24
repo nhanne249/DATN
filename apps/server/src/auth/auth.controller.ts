@@ -7,6 +7,7 @@ import {
   Res,
   UseGuards,
   Request as NestRequest,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -18,22 +19,29 @@ import {
   ApiBadRequestResponse,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { AuthService } from './auth.service';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { AuthService, LoginResult } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { GoogleSignInDto } from './dto/google-signin.dto';
+import { TwoFactorLoginDto } from './dto/two-factor-login.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { GoogleAuthGuard } from './guards/google-auth.guard';
-import { Request, Response } from 'express';
+import { cookieTokenExtractor } from './strategies/jwt.strategy';
+import { Request, Response, CookieOptions } from 'express';
 import { ConfigService } from '@nestjs/config';
 
 interface GoogleProfile {
   googleId: string;
   email: string;
+  emailVerified?: boolean;
   firstName: string;
   lastName: string;
   picture?: string;
 }
+
+const PER_MINUTE = 60_000;
+
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
@@ -50,79 +58,94 @@ export class AuthController {
     return defaultMs;
   }
 
+  private baseCookieOptions(): CookieOptions {
+    const secureCookie = this.config.get<string>('COOKIE_SECURE', 'true') === 'true';
+    const sameSiteMode = secureCookie ? (this.config.get<string>('COOKIE_SAMESITE', 'none') as 'lax' | 'none' | 'strict') : 'lax';
+    return { httpOnly: true, secure: secureCookie, sameSite: sameSiteMode, path: '/' };
+  }
+
   private setTokenCookie(res: Response, accessToken: string) {
     const expiresInStr = this.config.get<string>('JWT_ACCESS_EXPIRES', '25h');
     const maxAge = this.parseDurationMs(expiresInStr, 25 * 60 * 60 * 1000);
-    const secureCookie = this.config.get<string>('COOKIE_SECURE', 'true') === 'true';
-    const sameSiteMode = secureCookie ? (this.config.get<string>('COOKIE_SAMESITE', 'none') as 'lax' | 'none' | 'strict') : 'lax';
-
-    res.cookie('accessToken', accessToken, {
-      httpOnly: true,
-      secure: secureCookie,
-      sameSite: sameSiteMode,
-      maxAge,
-      path: '/',
-    });
+    res.cookie('accessToken', accessToken, { ...this.baseCookieOptions(), maxAge });
   }
 
   private setRefreshTokenCookie(res: Response, refreshToken: string) {
     const expiresInStr = this.config.get<string>('JWT_REFRESH_EXPIRES', '90d');
     const maxAge = this.parseDurationMs(expiresInStr, 90 * 24 * 60 * 60 * 1000);
-    const secureCookie = this.config.get<string>('COOKIE_SECURE', 'true') === 'true';
-    const sameSiteMode = secureCookie ? (this.config.get<string>('COOKIE_SAMESITE', 'none') as 'lax' | 'none' | 'strict') : 'lax';
+    res.cookie('refreshToken', refreshToken, { ...this.baseCookieOptions(), maxAge });
+  }
 
-    res.cookie('refreshToken', refreshToken, {
-      httpOnly: true,
-      secure: secureCookie,
-      sameSite: sameSiteMode,
-      maxAge,
-      path: '/',
-    });
+  /** Sets the session cookies, unless the login still needs its 2FA step. */
+  private respondWithSession(res: Response, result: LoginResult) {
+    if ('requires2FA' in result) {
+      return { requires2FA: true, challengeToken: result.challengeToken };
+    }
+    const { accessToken, refreshToken, ...rest } = result;
+    this.setTokenCookie(res, accessToken);
+    this.setRefreshTokenCookie(res, refreshToken);
+    return rest;
+  }
+
+  private clientIp(req: Request): string | undefined {
+    // trust proxy is configured in main.ts, so req.ip is the real client address
+    return req.ip || req.socket?.remoteAddress;
   }
 
   @Post('register')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: PER_MINUTE } })
   @ApiOperation({
     summary: 'Đăng ký tài khoản mới',
     description:
-      'Tạo tài khoản mới với email và password. Trả về access token và refresh token sau khi đăng ký thành công.',
+      'Tạo khách sạn (trạng thái pending) và tài khoản chủ khách sạn. Không cấp token cho tới khi quản trị viên phê duyệt.',
   })
-  @ApiCreatedResponse({ description: 'User registered and tokens issued' })
+  @ApiCreatedResponse({ description: 'Registration pending approval' })
   @ApiBadRequestResponse({
     description: 'Email already exists or invalid data',
   })
-  async register(
-    @Body() dto: RegisterDto,
-    @Res({ passthrough: true }) res: Response,
-  ) {
-    const result = await this.auth.register(dto);
-    return result;
+  async register(@Body() dto: RegisterDto) {
+    return this.auth.register(dto);
   }
 
   @Post('login')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: PER_MINUTE } })
   @ApiOperation({
     summary: 'Đăng nhập',
     description:
-      'Đăng nhập bằng email và password. Trả về access token và refresh token.',
+      'Đăng nhập bằng hotelSlug + username + password. Đặt cookie accessToken/refreshToken. ' +
+      'Nếu tài khoản bật 2FA: KHÔNG đặt cookie mà trả về { requires2FA: true, challengeToken } — gọi tiếp POST /auth/2fa/login.',
   })
-  @ApiOkResponse({ description: 'User authenticated, returns tokens' })
+  @ApiOkResponse({ description: 'User authenticated, or { requires2FA, challengeToken }' })
   @ApiUnauthorizedResponse({ description: 'Invalid credentials' })
   async login(
     @Body() dto: LoginDto,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    // Extract IP address from request
-    const ipstr = req.headers['x-forwarded-for'] || req.socket.remoteAddress;
-    const ipAddress = Array.isArray(ipstr)
-      ? ipstr[0]
-      : typeof ipstr === 'string'
-        ? ipstr.split(',')[0]
-        : ipstr;
+    const result = await this.auth.login(dto, this.clientIp(req));
+    return this.respondWithSession(res, result);
+  }
 
-    const { accessToken, refreshToken, ...rest } = await this.auth.login(dto, ipAddress);
-    this.setTokenCookie(res, accessToken);
-    this.setRefreshTokenCookie(res, refreshToken);
-    return rest;
+  @Post('2fa/login')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: PER_MINUTE } })
+  @ApiOperation({
+    summary: 'Hoàn tất đăng nhập 2FA',
+    description:
+      'Nhận challengeToken (từ POST /auth/login) và mã TOTP. Đặt cookie và trả về payload giống đăng nhập thường.',
+  })
+  @ApiBody({ type: TwoFactorLoginDto })
+  @ApiOkResponse({ description: 'User authenticated' })
+  @ApiUnauthorizedResponse({ description: 'Invalid/expired challenge or wrong code' })
+  async loginWithTwoFactor(
+    @Body() dto: TwoFactorLoginDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.auth.loginWithTwoFactor(dto.challengeToken, dto.code, this.clientIp(req));
+    return this.respondWithSession(res, result);
   }
 
   @Get('google')
@@ -151,22 +174,22 @@ export class AuthController {
   ) {
     const googleUser = req.user;
     if (!googleUser) {
-      throw new Error('Google user not found in request');
+      throw new UnauthorizedException('Google user not found in request');
     }
-    const { accessToken, refreshToken, ...result } = await this.auth.googleLogin({
+    const result = await this.auth.googleLogin({
       googleId: googleUser.googleId,
       email: googleUser.email,
+      emailVerified: googleUser.emailVerified === true,
       firstName: googleUser.firstName,
       lastName: googleUser.lastName,
       picture: googleUser.picture,
     });
-
-    this.setTokenCookie(res, accessToken);
-    this.setRefreshTokenCookie(res, refreshToken);
-    return result;
+    return this.respondWithSession(res, result);
   }
 
   @Post('google/mobile')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: PER_MINUTE } })
   @ApiOperation({
     summary: 'Đăng nhập Google (Mobile)',
     description:
@@ -181,15 +204,13 @@ export class AuthController {
     @Body() dto: GoogleSignInDto,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const { accessToken, refreshToken, ...rest } = await this.auth.verifyGoogleToken(
-      dto.idToken,
-    );
-    this.setTokenCookie(res, accessToken);
-    this.setRefreshTokenCookie(res, refreshToken);
-    return rest;
+    const result = await this.auth.verifyGoogleToken(dto.idToken);
+    return this.respondWithSession(res, result);
   }
 
   @Post('refresh')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 30, ttl: PER_MINUTE } })
   @ApiOperation({
     summary: 'Làm mới access token',
     description:
@@ -218,36 +239,46 @@ export class AuthController {
   }
 
   @Post('logout')
-  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Đăng xuất',
-    description: 'Đăng xuất và vô hiệu hóa refresh token của user.',
+    description:
+      'Thu hồi refresh token (đọc từ cookie/body, kể cả khi access token đã hết hạn) và xoá cả hai cookie.',
   })
   @ApiOkResponse({ description: 'User logged out (refresh token invalidated)' })
-  @UseGuards(JwtAuthGuard)
-  logout(
-    @Req() req: Request & { user?: { id: string } },
+  async logout(
+    @Req() req: Request,
+    @Body('refreshToken') bodyRefreshToken: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const id = req?.user?.id;
-    res.clearCookie('accessToken');
-    res.clearCookie('refreshToken', { path: '/' });
-    return this.auth.logout(id || '');
+    const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
+    const refreshToken = cookies?.['refreshToken'] || (typeof bodyRefreshToken === 'string' ? bodyRefreshToken : undefined);
+    const authHeader = req.headers.authorization;
+    const accessToken = authHeader?.startsWith('Bearer ')
+      ? authHeader.slice(7)
+      : cookieTokenExtractor(req) ?? undefined;
+
+    const result = await this.auth.logout({ refreshToken, accessToken });
+    const cookieOptions = this.baseCookieOptions();
+    res.clearCookie('accessToken', cookieOptions);
+    res.clearCookie('refreshToken', cookieOptions);
+    return result;
   }
 
   // ── 2FA ────────────────────────────────────────────────────────────────────
 
   @Post('2fa/generate')
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: 'Generate 2FA secret and QR code' })
+  @UseGuards(ThrottlerGuard, JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: PER_MINUTE } })
+  @ApiOperation({ summary: 'Generate 2FA secret and QR code (refused while 2FA is enabled)' })
   generate2FA(@NestRequest() req: any) {
     return this.auth.generate2FASecret(req.user.id);
   }
 
   @Post('2fa/enable')
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(ThrottlerGuard, JwtAuthGuard)
+  @Throttle({ default: { limit: 10, ttl: PER_MINUTE } })
   @ApiOperation({ summary: 'Enable 2FA by verifying the first TOTP code' })
   @ApiBody({ schema: { properties: { token: { type: 'string' } } } })
   enable2FA(@NestRequest() req: any, @Body('token') token: string) {
@@ -256,7 +287,8 @@ export class AuthController {
 
   @Post('2fa/disable')
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(ThrottlerGuard, JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: PER_MINUTE } })
   @ApiOperation({ summary: 'Disable 2FA' })
   @ApiBody({ schema: { properties: { token: { type: 'string' } } } })
   disable2FA(@NestRequest() req: any, @Body('token') token: string) {
@@ -265,7 +297,8 @@ export class AuthController {
 
   @Post('2fa/verify')
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(ThrottlerGuard, JwtAuthGuard)
+  @Throttle({ default: { limit: 10, ttl: PER_MINUTE } })
   @ApiOperation({ summary: 'Verify a TOTP code' })
   @ApiBody({ schema: { properties: { token: { type: 'string' } } } })
   async verify2FA(@NestRequest() req: any, @Body('token') token: string) {

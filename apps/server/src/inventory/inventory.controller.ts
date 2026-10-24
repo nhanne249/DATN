@@ -74,8 +74,17 @@ export class InventoryController {
   @AuditLog('UPDATE_INVENTORY_ITEM')
   @ApiOperation({ summary: 'Update inventory item' })
   @RequirePermission('entity.inventory', 'update')
-  updateItem(@Param('id') id: string, @Body() dto: UpdateInventoryItemDto) {
-    return this.inventoryService.updateItem(id, dto);
+  updateItem(
+    @Param('id') id: string,
+    @Body() dto: UpdateInventoryItemDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
+  ) {
+    return this.inventoryService.updateItem(
+      id,
+      dto,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 
   @Delete('items/:id')
@@ -83,8 +92,11 @@ export class InventoryController {
   @AuditLog('DELETE_INVENTORY_ITEM')
   @ApiOperation({ summary: 'Delete inventory item' })
   @RequirePermission('entity.inventory', 'delete')
-  deleteItem(@Param('id') id: string) {
-    return this.inventoryService.deleteItem(id);
+  deleteItem(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.inventoryService.deleteItem(id, propertyId);
   }
 
   // --- Transactions ---

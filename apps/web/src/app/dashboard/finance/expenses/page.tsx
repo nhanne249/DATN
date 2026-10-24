@@ -1,5 +1,6 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Card } from '@/components/ui/card';
 import { format } from 'date-fns';
 import { Plus, Search, DollarSign, FolderOpen, MoreHorizontal, FileEdit, Trash } from 'lucide-react';
@@ -11,12 +12,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { toast } from 'sonner';
 import { useAuthStore } from '@/store/use-auth-store';
 import axiosInstance from '@/lib/axios';
+import { formatMoney } from '@/lib/format';
 
 export default function ExpensesPage() {
     const { activePropertyId } = useAuthStore();
-    const [expenses, setExpenses] = useState<any[]>([]);
-    const [categories, setCategories] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
 
     const [isOpen, setIsOpen] = useState(false);
@@ -37,34 +36,28 @@ export default function ExpensesPage() {
         code: ''
     });
 
-    useEffect(() => {
-        if (!propertyId) return;
-        fetchExpenses();
-        fetchCategories();
-    }, [propertyId]);
-
-    const fetchExpenses = async () => {
-        setLoading(true);
-        try {
+    const { data: expenses = [], isLoading: loading, refetch: refetchExpenses } = useQuery({
+        queryKey: ['expenses', propertyId, 'list'],
+        queryFn: async () => {
             const res = await axiosInstance.get('/finance/expenses', { params: { propertyId } });
-            const data = res.data;
-            setExpenses(Array.isArray(data) ? data : data.data || []);
-        } catch (error) {
-            console.error("Failed to load expenses", error);
-        } finally {
-            setLoading(false);
-        }
-    };
+            const data: unknown = res.data;
+            return (Array.isArray(data) ? data : (data as { data?: unknown[] } | null)?.data || []) as any[];
+        },
+        enabled: !!propertyId,
+    });
 
-    const fetchCategories = async () => {
-        try {
+    const { data: categories = [], refetch: refetchCategories } = useQuery({
+        queryKey: ['settings-categories', propertyId, 'expense'],
+        queryFn: async () => {
             const res = await axiosInstance.get('/settings/categories', { params: { propertyId } });
-            const data = res.data;
-            setCategories(Array.isArray(data) ? data.filter((c: any) => c.type === 'expense') : []);
-        } catch (error) {
-            console.error("Failed to load categories", error);
-        }
-    };
+            const data: unknown = res.data;
+            return Array.isArray(data) ? data.filter((c: { type?: string }) => c.type === 'expense') : [];
+        },
+        enabled: !!propertyId,
+    });
+
+    const fetchExpenses = () => { void refetchExpenses(); };
+    const fetchCategories = () => { void refetchCategories(); };
 
     const handleCreateExpense = async () => {
         let finalCategory = formData.category;
@@ -394,7 +387,7 @@ export default function ExpensesPage() {
                                                     </span>
                                                 </td>
                                                 <td className="px-4 py-3 text-right font-bold text-rose-500">
-                                                    - {e.amount.toLocaleString('vi-VN')}
+                                                    - {formatMoney(e.amount)}
                                                 </td>
                                                 <td className="px-4 py-3 text-xs">
                                                     {e.createdBy?.name || 'Hệ thống'}

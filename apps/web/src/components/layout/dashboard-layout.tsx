@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Sidebar } from './sidebar';
 import { Header } from './header';
@@ -9,9 +9,8 @@ import { cn } from '@/lib/utils';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useAuthStore } from '@/store/use-auth-store';
 import { canAccessPath, getDefaultPathForRole } from '@/lib/route-access';
-import { permissionService } from '@/features/settings/services/permission.service';
-
-const FULL_ACCESS_ROLES = ['admin'];
+import { loadMyPermissions } from '@/lib/permissions';
+import { useMounted } from '@/lib/use-mounted';
 
 interface DashboardLayoutProps {
     children: React.ReactNode;
@@ -21,40 +20,25 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const router = useRouter();
     const pathname = usePathname();
-    const { user, hasHydrated, allowedModules, permissionsMap, setAllowedModules, setPermissionsMap } = useAuthStore();
-    const fetchedRef = useRef(false);
+    const mounted = useMounted();
+    const { user, hasHydrated, allowedModules, permissionsMap, permissionsLoaded } = useAuthStore();
+    // zustand persist rehydrates synchronously on the client, so `hasHydrated` can already be
+    // true on the first client render while the server rendered the placeholder. Gating on
+    // `mounted` as well keeps the hydration render identical to the server output.
+    const ready = mounted && hasHydrated;
 
-    // Fetch allowed modules once on mount for non-full-access roles
+    // Fetch permissions once per session for non-full-access roles
+    // (skipped when the login page already loaded them).
     React.useEffect(() => {
-        if (!hasHydrated) return;
-        if (!user) return;
+        if (!ready) return;
         if (!user?.role) return;
         if (user.role === 'admin') return;
-        if (fetchedRef.current) return;
-
-        permissionService.getMyPermissions().then((permsRes) => {
-            fetchedRef.current = true;
-            const map: Record<string, string[]> = {};
-            const modules: string[] = [];
-            for (const item of permsRes.data.permissions) {
-                map[item.resourceKey] = item.actions;
-                if (item.resourceKey.startsWith('page.') && item.actions.includes('view')) {
-                    const moduleKey = item.resourceKey.replace('page.', '');
-                    modules.push(moduleKey);
-                }
-            }
-            setPermissionsMap(map);
-            setAllowedModules(modules);
-        }).catch(() => {
-            fetchedRef.current = true;
-            // Deny all modules on failure — prevents permission bypass
-            setAllowedModules([]);
-            setPermissionsMap({});
-        });
-    }, [hasHydrated, user, setAllowedModules, setPermissionsMap]);
+        if (permissionsLoaded) return;
+        void loadMyPermissions();
+    }, [ready, user, permissionsLoaded]);
 
     React.useEffect(() => {
-        if (!hasHydrated) return;
+        if (!ready) return;
 
         if (!user) {
             router.replace('/login');
@@ -64,9 +48,9 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
         if (!canAccessPath(user?.role, pathname, allowedModules, permissionsMap)) {
             router.replace(getDefaultPathForRole(user?.role, allowedModules));
         }
-    }, [hasHydrated, pathname, user, router, allowedModules, permissionsMap]);
+    }, [ready, pathname, user, router, allowedModules, permissionsMap]);
 
-    if (!hasHydrated) {
+    if (!ready) {
         return (
             <div className="min-h-screen bg-gray-50" />
         );

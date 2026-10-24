@@ -5,6 +5,7 @@ import { User } from './user/entities/user.entity';
 import { ROLE } from './user/enum/role';
 import { KeepAliveSignal } from './keepalive/keepalive-signal.entity';
 import * as bcrypt from 'bcrypt';
+import { resolveInitialAdminPassword } from './auth/initial-admin-password';
 
 @Injectable()
 export class AppService implements OnApplicationBootstrap {
@@ -19,7 +20,8 @@ export class AppService implements OnApplicationBootstrap {
       const admin = await userRepo.findOne({ where: { username: 'admin', role: ROLE.ADMIN } });
       if (!admin) {
         this.logger.log('Super admin account (username: admin) not found. Creating default admin...');
-        const hash = await bcrypt.hash('Admin123@', 10);
+        const { password, generated } = resolveInitialAdminPassword(process.env.ADMIN_INITIAL_PASSWORD);
+        const hash = await bcrypt.hash(password, 10);
         await userRepo.save(userRepo.create({
           username: 'admin',
           phone: '+84999999999',
@@ -28,6 +30,12 @@ export class AppService implements OnApplicationBootstrap {
           role: ROLE.ADMIN,
         }));
         this.logger.log('Super admin account created successfully!');
+        if (generated) {
+          this.logger.warn(
+            `Generated initial password for super admin "admin": ${password} — ` +
+            'it is shown only once; log in and change it now (or set ADMIN_INITIAL_PASSWORD before first boot).',
+          );
+        }
       } else {
         this.logger.log('Super admin account already exists.');
       }

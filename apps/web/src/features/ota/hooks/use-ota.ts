@@ -104,9 +104,22 @@ export const useOtaMutation = () => {
   const pushARI = useMutation({
     mutationFn: ({ channelId, body }: { channelId: string; body?: Record<string, string> }) =>
       otaService.pushARI(channelId, body),
-    onSuccess: (_, { channelId }) => {
+    onSuccess: (data, { channelId }) => {
       queryClient.invalidateQueries({ queryKey: ['ota-logs', channelId] });
-      toast.success('Đã đẩy giá & tình trạng phòng lên Channex thành công');
+      if (!data.success) {
+        // Channex answers validation problems with HTTP 200 + meta.warnings
+        const rejected =
+          (data.availability?.warnings?.length ?? 0) + (data.rates?.warnings?.length ?? 0);
+        toast.error(
+          `Channex từ chối ${rejected} giá trị khi đồng bộ — xem Lịch sử đồng bộ để biết chi tiết`,
+        );
+        return;
+      }
+      toast.success(
+        data.rates?.pushed
+          ? 'Đã đẩy tình trạng phòng & giá lên Channex thành công'
+          : 'Đã đẩy tình trạng phòng lên Channex (chưa đẩy giá: mapping chưa có Rate Plan ID)',
+      );
     },
     onError: (error: any) => {
       toast.error(error.message || 'Không thể push ARI lên Channex');

@@ -49,6 +49,7 @@ export class GoogleStrategy extends PassportStrategy(Strategy, 'google') {
     const user = {
       googleId: id,
       email: emails && emails[0]?.value,
+      emailVerified: String(emails?.[0]?.verified) === 'true',
       firstName: name?.givenName,
       lastName: name?.familyName,
       picture: photos && photos[0]?.value,

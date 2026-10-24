@@ -6,11 +6,13 @@ import {
   UpdateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Property } from '../../property/entities/property.entity';
 
 @Entity('expenses')
+@Index(['propertyId', 'date'])
 export class Expense {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')

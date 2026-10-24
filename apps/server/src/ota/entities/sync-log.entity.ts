@@ -5,6 +5,7 @@ import {
   CreateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { OtaChannel } from './ota-channel.entity';
 
@@ -20,6 +21,7 @@ export enum SyncStatus {
 }
 
 @Entity('sync_logs')
+@Index(['channelId', 'timestamp'])
 export class SyncLog {
   @PrimaryGeneratedColumn('uuid')
   id: string;

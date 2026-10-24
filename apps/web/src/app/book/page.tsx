@@ -2,6 +2,7 @@
 
 import React, { useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { useQuery } from '@tanstack/react-query';
 import {
     Calendar as CalendarIcon,
     Users,
@@ -53,11 +54,36 @@ interface BookingFormData {
     notes: string;
 }
 
+interface PublicWebsiteConfig {
+    hotelName?: string;
+    tagline?: string;
+    description?: string;
+    bannerUrl?: string | null;
+    property?: { name?: string; address?: string; phone?: string; email?: string };
+}
+
+const DEFAULT_BANNER = 'https://images.unsplash.com/photo-1542314831-c6a4d14b8fc4?w=1920&q=80';
+
 const FALLBACK_ROOM_IMAGE = 'https://images.unsplash.com/photo-1611892440504-42a792e24d32?w=800&q=80';
 
 function BookingPage() {
     const searchParams = useSearchParams();
     const propertySlug = searchParams.get('property') || 'default';
+
+    // Branding comes from the property's website config (GET /public/:slug)
+    const { data: siteConfig } = useQuery<PublicWebsiteConfig | null>({
+        queryKey: ['public-website-config', propertySlug],
+        queryFn: async () => {
+            const res = await fetch(`/api/public/${encodeURIComponent(propertySlug)}`);
+            if (!res.ok) return null;
+            const json = await res.json();
+            return (json?.data ?? json) as PublicWebsiteConfig;
+        },
+        staleTime: 5 * 60 * 1000,
+    });
+    const hotelName = siteConfig?.hotelName || siteConfig?.property?.name || 'Đặt phòng trực tuyến';
+    const heroTitle = siteConfig?.tagline || 'Nghỉ Dưỡng Đẳng Cấp';
+    const heroDescription = siteConfig?.description || `Trải nghiệm không gian sang trọng, dịch vụ hoàn hảo tại ${hotelName}.`;
 
     const [date, setDate] = useState<{ from: Date; to: Date | undefined }>({
         from: new Date(),
@@ -152,7 +178,7 @@ function BookingPage() {
                 throw new Error(json?.message || 'Đặt phòng thất bại.');
             }
             const data = json?.data ?? json;
-            setBookingResult({ code: data.code });
+            setBookingResult({ code: data?.bookingCode || data?.code || '' });
         } catch (err: unknown) {
             setBookingError(err instanceof Error ? err.message : 'Có lỗi xảy ra. Vui lòng thử lại.');
         } finally {
@@ -181,7 +207,7 @@ function BookingPage() {
                     <div className="flex items-center gap-2">
                         <Building className="h-6 w-6 text-blue-600" />
                         <span className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-600 to-indigo-600">
-                            GoHost Hotel
+                            {hotelName}
                         </span>
                     </div>
                     <nav className="hidden md:flex flex-1 justify-center space-x-8 text-sm font-medium text-gray-400">
@@ -202,8 +228,8 @@ function BookingPage() {
             <div className="relative h-[60vh] min-h-[500px] flex items-center justify-center">
                 <div className="absolute inset-0">
                     <img
-                        src="https://images.unsplash.com/photo-1542314831-c6a4d14b8fc4?w=1920&q=80"
-                        alt="Luxury Hotel"
+                        src={siteConfig?.bannerUrl || DEFAULT_BANNER}
+                        alt={hotelName}
                         className="w-full h-full object-cover"
                     />
                     <div className="absolute inset-0 bg-black/40" />
@@ -211,10 +237,10 @@ function BookingPage() {
 
                 <div className="relative z-10 w-full max-w-5xl mx-auto px-4 text-center">
                     <h1 className="text-4xl md:text-6xl font-extrabold text-gray-900 mb-6 drop-shadow-md">
-                        Nghỉ Dưỡng Đẳng Cấp
+                        {heroTitle}
                     </h1>
                     <p className="text-lg md:text-xl text-white/80 mb-12 max-w-2xl mx-auto drop-shadow">
-                        Trải nghiệm không gian sang trọng, dịch vụ hoàn hảo tại GoHost Hotel.
+                        {heroDescription}
                     </p>
 
                     {/* Search Bar */}
@@ -521,9 +547,12 @@ function BookingPage() {
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row justify-between items-center">
                     <div className="flex items-center gap-2 mb-4 md:mb-0">
                         <Building className="h-6 w-6 text-gray-400" />
-                        <span className="text-xl font-bold text-gray-800">GoHost Hotel</span>
+                        <span className="text-xl font-bold text-gray-800">{hotelName}</span>
                     </div>
-                    <p className="text-sm">© 2026 GoHost. All rights reserved.</p>
+                    <p className="text-sm">
+                        {[siteConfig?.property?.address, siteConfig?.property?.phone].filter(Boolean).join(' · ')}
+                        {' '}© {hotelName}.
+                    </p>
                 </div>
             </footer>
 

@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsOptional, IsEmail, IsBoolean } from 'class-validator';
+import { IsString, IsOptional, IsEmail, IsBoolean, IsIn } from 'class-validator';
 
 export class CreatePropertyDto {
   @ApiProperty({ example: 'My Hotel' })
@@ -71,8 +71,8 @@ export class CreatePropertyDto {
   @IsOptional()
   calendarDefaultView?: string;
 
-  @ApiProperty({ example: 'active', description: 'Trạng thái: pending | active | suspended | rejected', required: false })
-  @IsString()
+  @ApiProperty({ example: 'active', description: 'Trạng thái: pending | active | suspended | rejected (admin only)', required: false })
+  @IsIn(['pending', 'active', 'suspended', 'rejected'])
   @IsOptional()
   status?: 'pending' | 'active' | 'suspended' | 'rejected';
 }

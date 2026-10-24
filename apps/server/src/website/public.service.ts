@@ -4,18 +4,28 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { BookingService } from '../booking/booking.service';
-import { CreateBookingDto } from '../booking/dto/create-booking.dto';
-import { BookingRoom } from '../booking/entities/booking-room.entity';
 import { BookingStatus } from '../booking/entities/booking.entity';
+import {
+  addDaysToKey,
+  diffDateKeys,
+  stayFromDateKeys,
+  toDateKey,
+  withBookingCode,
+} from '../booking/booking-helpers';
+import {
+  findBusyRoomIds,
+  OUT_OF_SERVICE_ROOM_STATUSES,
+  pickFreeRooms,
+} from '../booking/room-availability';
+import { vnToday } from '../common/utils/date.util';
 import { Guest } from '../guest/entities/guest.entity';
 import { Property } from '../property/entities/property.entity';
-import { Room, RoomStatus } from '../room/entities/room.entity';
+import { Room } from '../room/entities/room.entity';
 import { RoomType } from '../room/entities/room-type.entity';
 import { RoomAsset } from '../asset/entities/room-asset.entity';
 import { WebsiteConfig } from './entities/website-config.entity';
-import { WebsiteService } from './website.service';
 import { CreatePublicBookingDto } from './dto/public-booking.dto';
 
 export interface PublicRoomType extends RoomType {
@@ -28,39 +38,26 @@ export interface PublicRoomType extends RoomType {
   }>;
 }
 
+const MAX_PUBLIC_NIGHTS = 30;
+const MAX_DAYS_AHEAD = 365;
+
 @Injectable()
 export class PublicService {
   constructor(
-    private readonly websiteService: WebsiteService,
     private readonly bookingService: BookingService,
-    @InjectRepository(Property)
-    private readonly propertyRepo: Repository<Property>,
+    private readonly dataSource: DataSource,
     @InjectRepository(WebsiteConfig)
     private readonly configRepo: Repository<WebsiteConfig>,
     @InjectRepository(RoomType)
     private readonly roomTypeRepo: Repository<RoomType>,
-    @InjectRepository(Room)
-    private readonly roomRepo: Repository<Room>,
     @InjectRepository(RoomAsset)
     private readonly roomAssetRepo: Repository<RoomAsset>,
-    @InjectRepository(BookingRoom)
-    private readonly bookingRoomRepo: Repository<BookingRoom>,
-    @InjectRepository(Guest)
-    private readonly guestRepo: Repository<Guest>,
   ) {}
 
   private isUuid(value: string): boolean {
-    return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       value,
     );
-  }
-
-  private slugify(value: string): string {
-    return value
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
   }
 
   private pickString(record: Record<string, unknown>, key: string): string {
@@ -72,7 +69,10 @@ export class PublicService {
     assetsByRoom: Record<string, RoomAsset[]>,
     roomIds: string[],
   ): Array<{ name: string; quantity: number; schemaName: string }> {
-    const assetMap = new Map<string, { name: string; quantity: number; schemaName: string }>();
+    const assetMap = new Map<
+      string,
+      { name: string; quantity: number; schemaName: string }
+    >();
 
     for (const roomId of roomIds) {
       const assets = assetsByRoom[roomId] || [];
@@ -93,39 +93,123 @@ export class PublicService {
     return Array.from(assetMap.values());
   }
 
-  private async resolvePropertyBySlug(slug: string): Promise<Property> {
-    if (this.isUuid(slug)) {
-      const property = await this.propertyRepo.findOne({ where: { id: slug } });
-      if (property) return property;
+  /**
+   * Public sites are served only for approved (active) properties with an active website
+   * config, looked up by property slug (or id, or the configured domain).
+   */
+  /**
+   * Public pages are served for active hotels only. A website config is optional (defaults are
+   * used without one) but a hotel that switched its website off is hidden. Custom domains are
+   * resolved through the website config.
+   */
+  private async resolvePropertyBySlug(
+    slug: string,
+  ): Promise<{ property: Property; config: WebsiteConfig | null }> {
+    const value = (slug || '').trim().toLowerCase();
+    if (!value || value.length > 255)
+      throw new NotFoundException('Property not found');
+
+    const propertyQuery = this.dataSource
+      .getRepository(Property)
+      .createQueryBuilder('property')
+      .where('property.status = :active', { active: 'active' });
+    if (this.isUuid(value)) {
+      propertyQuery.andWhere('(property.id = :id OR LOWER(property.slug) = :slug)', {
+        id: value,
+        slug: value,
+      });
+    } else {
+      propertyQuery.andWhere('LOWER(property.slug) = :slug', { slug: value });
     }
 
-    const config = await this.configRepo.findOne({
-      where: { domain: slug },
-      relations: ['property'],
-    });
-    if (config?.property) return config.property;
+    let property = await propertyQuery.getOne();
+    let config: WebsiteConfig | null = null;
+    if (property) {
+      config = await this.configRepo.findOne({
+        where: { propertyId: property.id },
+        order: { createdAt: 'ASC' },
+      });
+    } else if (!this.isUuid(value)) {
+      config = await this.configRepo
+        .createQueryBuilder('config')
+        .innerJoinAndSelect('config.property', 'property')
+        .where("config.domain <> '' AND LOWER(config.domain) = :domain", { domain: value })
+        .andWhere('property.status = :active', { active: 'active' })
+        .orderBy('config.createdAt', 'ASC')
+        .getOne();
+      property = config?.property ?? null;
+    }
 
-    const properties = await this.propertyRepo.find();
-    const byName = properties.find(
-      (property) => this.slugify(property.name) === slug,
-    );
-    if (byName) return byName;
+    if (!property || (config && !config.isActive)) {
+      throw new NotFoundException('Property not found');
+    }
+    return { property, config };
+  }
 
-    throw new NotFoundException('Property not found');
+  /**
+   * Validates a public stay (date-only or ISO values, read as Vietnam calendar dates) and turns
+   * it into instants at the property's check-in / check-out times.
+   */
+  private parsePublicStay(
+    checkIn: string | undefined,
+    checkOut: string | undefined,
+    property: Property,
+  ) {
+    if (!checkIn || !checkOut) {
+      throw new BadRequestException('checkIn and checkOut are required');
+    }
+    const checkInKey = toDateKey(checkIn);
+    const checkOutKey = toDateKey(checkOut);
+    if (!checkInKey || !checkOutKey) {
+      throw new BadRequestException(
+        'checkIn and checkOut must be valid dates (yyyy-MM-dd)',
+      );
+    }
+
+    const today = vnToday();
+    if (checkInKey < today)
+      throw new BadRequestException('checkIn cannot be in the past');
+    if (checkOutKey <= checkInKey)
+      throw new BadRequestException('checkOut must be after checkIn');
+    if (diffDateKeys(checkInKey, checkOutKey) > MAX_PUBLIC_NIGHTS) {
+      throw new BadRequestException(
+        `A stay cannot exceed ${MAX_PUBLIC_NIGHTS} nights`,
+      );
+    }
+    if (checkInKey > addDaysToKey(today, MAX_DAYS_AHEAD)) {
+      throw new BadRequestException(
+        `Bookings can be made at most ${MAX_DAYS_AHEAD} days ahead`,
+      );
+    }
+
+    return stayFromDateKeys(checkInKey, checkOutKey, property);
   }
 
   async getPublicConfig(slug: string) {
-    const property = await this.resolvePropertyBySlug(slug);
-    const config = await this.websiteService.getConfig(property.id);
+    const { property, config } = await this.resolvePropertyBySlug(slug);
     const hero =
-      config.heroSection && typeof config.heroSection === 'object'
+      config?.heroSection && typeof config.heroSection === 'object'
         ? (config.heroSection as Record<string, unknown>)
         : {};
-    const features = Array.isArray(config.features) ? config.features : [];
+    const features = Array.isArray(config?.features) ? config.features : [];
+    const publicConfig: Partial<WebsiteConfig> = config ? { ...config } : {};
+    delete publicConfig.property;
 
     return {
-      ...config,
-      property,
+      ...publicConfig,
+      property: {
+        id: property.id,
+        name: property.name,
+        slug: property.slug,
+        phone: property.phone,
+        email: property.email,
+        address: property.address,
+        logo: property.logo,
+        checkInTime: property.checkInTime,
+        checkOutTime: property.checkOutTime,
+        timezone: property.timezone,
+        currency: property.currency,
+      },
       hotelName: this.pickString(hero, 'title') || property.name,
       tagline: this.pickString(hero, 'subtitle'),
       description: this.pickString(hero, 'description'),
@@ -137,35 +221,9 @@ export class PublicService {
     };
   }
 
-  private async getAvailableRoomIds(
-    roomIds: string[],
-    checkIn: string,
-    checkOut: string,
-  ): Promise<Set<string>> {
-    if (roomIds.length === 0) return new Set();
-
-    const rows = await this.bookingRoomRepo
-      .createQueryBuilder('br')
-      .innerJoin('br.booking', 'booking')
-      .where('br.roomId IN (:...roomIds)', { roomIds })
-      .andWhere('booking.status NOT IN (:...statuses)', {
-        statuses: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW],
-      })
-      .andWhere('booking.checkIn < :checkOut AND booking.checkOut > :checkIn', {
-        checkIn,
-        checkOut,
-      })
-      .select('br.roomId', 'roomId')
-      .getRawMany<{ roomId: string }>();
-
-    const busyRoomIds = new Set(rows.map((row) => row.roomId));
-    const available = roomIds.filter((roomId) => !busyRoomIds.has(roomId));
-    return new Set(available);
-  }
-
-  async getPublicRooms(slug: string): Promise<PublicRoomType[]> {
-    const property = await this.resolvePropertyBySlug(slug);
-
+  private async loadPublicRoomTypes(
+    property: Property,
+  ): Promise<PublicRoomType[]> {
     const roomTypes = await this.roomTypeRepo.find({
       where: { propertyId: property.id, isActive: true },
       relations: ['rooms'],
@@ -179,7 +237,7 @@ export class PublicService {
     let allAssets: RoomAsset[] = [];
     if (allRoomIds.length > 0) {
       allAssets = await this.roomAssetRepo.find({
-        where: allRoomIds.map((roomId) => ({ roomId })),
+        where: { roomId: In(allRoomIds) },
         relations: ['schema'],
       });
     }
@@ -192,137 +250,134 @@ export class PublicService {
     }
 
     return roomTypes.map((roomType): PublicRoomType => {
-      const activeRooms = (roomType.rooms || []).filter(
-        (room) =>
-          room.status !== RoomStatus.MAINTENANCE &&
-          room.status !== RoomStatus.BLOCKED,
+      // Only rooms that are out of service are hidden; housekeeping states (OCCUPIED, CLEANING)
+      // say nothing about future dates.
+      const sellableRooms = (roomType.rooms || []).filter(
+        (room) => !OUT_OF_SERVICE_ROOM_STATUSES.includes(room.status),
       );
-      const availableCount = activeRooms.filter(
-        (room) => room.status === RoomStatus.AVAILABLE,
-      ).length;
 
       // Attach assets to each room
-      const roomsWithAssets = activeRooms.map((room) => ({
+      const roomsWithAssets = sellableRooms.map((room) => ({
         ...room,
         assets: assetsByRoom[room.id] || [],
       }));
 
-      // Aggregate unique assets across all rooms for this room type
-      const aggregatedAssets = this.aggregateRoomAssets(assetsByRoom, activeRooms.map(r => r.id));
-
       return {
         ...roomType,
-        rooms: roomsWithAssets as any,
-        availableCount,
-        assets: aggregatedAssets,
+        rooms: roomsWithAssets,
+        availableCount: sellableRooms.length,
+        assets: this.aggregateRoomAssets(
+          assetsByRoom,
+          sellableRooms.map((r) => r.id),
+        ),
       };
     });
   }
 
+  async getPublicRooms(slug: string): Promise<PublicRoomType[]> {
+    const { property } = await this.resolvePropertyBySlug(slug);
+    return this.loadPublicRoomTypes(property);
+  }
+
   async getAvailability(slug: string, checkIn: string, checkOut: string) {
-    if (!checkIn || !checkOut) {
-      throw new BadRequestException('checkIn and checkOut are required');
-    }
-    if (new Date(checkIn) >= new Date(checkOut)) {
-      throw new BadRequestException('checkOut must be after checkIn');
-    }
+    const { property } = await this.resolvePropertyBySlug(slug);
+    const stay = this.parsePublicStay(checkIn, checkOut, property);
 
-    const roomTypes = await this.getPublicRooms(slug);
+    const roomTypes = await this.loadPublicRoomTypes(property);
+    const busy = await findBusyRoomIds(
+      this.dataSource.manager,
+      roomTypes.flatMap((roomType) => roomType.rooms.map((room) => room.id)),
+      stay.checkIn,
+      stay.checkOut,
+    );
 
-    const mapped = await Promise.all(
-      roomTypes.map(async (roomType) => {
-        const rooms: Room[] = (roomType.rooms || []).filter(
-          (room: Room) => room.status === RoomStatus.AVAILABLE,
+    return roomTypes
+      .map((roomType) => {
+        const availableRooms = roomType.rooms.filter(
+          (room) => !busy.has(room.id),
         );
-        const availableRoomIds = await this.getAvailableRoomIds(
-          rooms.map((room) => room.id),
-          checkIn,
-          checkOut,
-        );
-        const availableRooms = rooms.filter((room) =>
-          availableRoomIds.has(room.id),
-        );
-
         return {
           ...roomType,
           rooms: availableRooms,
           availableCount: availableRooms.length,
         };
-      }),
-    );
-
-    return mapped.filter((roomType) => roomType.availableCount > 0);
+      })
+      .filter((roomType) => roomType.availableCount > 0);
   }
 
   async createPublicBooking(slug: string, dto: CreatePublicBookingDto) {
-    const property = await this.resolvePropertyBySlug(slug);
+    const { property } = await this.resolvePropertyBySlug(slug);
+    const stay = this.parsePublicStay(dto.checkIn, dto.checkOut, property);
 
     const roomType = await this.roomTypeRepo.findOne({
-      where: { id: dto.roomTypeId, propertyId: property.id },
-      relations: ['rooms'],
+      where: { id: dto.roomTypeId, propertyId: property.id, isActive: true },
     });
     if (!roomType) {
       throw new NotFoundException('Room type not found');
     }
 
-    const availableRoomIds = await this.getAvailableRoomIds(
-      (roomType.rooms || [])
-        .filter((room) => room.status === RoomStatus.AVAILABLE)
-        .map((room) => room.id),
-      dto.checkIn,
-      dto.checkOut,
-    );
-    const selectedRoom = (roomType.rooms || []).find((room) =>
-      availableRoomIds.has(room.id),
-    );
-    if (!selectedRoom) {
-      throw new BadRequestException('No available room for selected dates');
-    }
+    const guestName = dto.guestName.trim();
+    const guestPhone = dto.guestPhone.replace(/\s+/g, '');
+    const guestEmail = dto.guestEmail?.trim() || undefined;
 
-    let guest =
-      (dto.guestPhone
-        ? await this.guestRepo.findOne({
-            where: { propertyId: property.id, phone: dto.guestPhone },
-          })
-        : null) ||
-      (dto.guestEmail
-        ? await this.guestRepo.findOne({
-            where: { propertyId: property.id, email: dto.guestEmail },
-          })
-        : null);
+    const booking = await withBookingCode((bookingCode) =>
+      this.dataSource.transaction(async (manager) => {
+        // Locks the room type's rooms, so two guests can't grab the last room concurrently.
+        const [room] = await pickFreeRooms(
+          manager,
+          property.id,
+          roomType.id,
+          stay.checkIn,
+          stay.checkOut,
+        );
+        if (!room) {
+          throw new BadRequestException(
+            'No available room for the selected dates',
+          );
+        }
 
-    if (!guest) {
-      guest = await this.guestRepo.save(
-        this.guestRepo.create({
+        const guest =
+          (await manager.findOne(Guest, {
+            where: { propertyId: property.id, phone: guestPhone },
+          })) ||
+          (guestEmail
+            ? await manager.findOne(Guest, {
+                where: { propertyId: property.id, email: guestEmail },
+              })
+            : null) ||
+          (await manager.save(
+            manager.create(Guest, {
+              propertyId: property.id,
+              name: guestName,
+              phone: guestPhone,
+              email: guestEmail,
+            }),
+          ));
+
+        return this.bookingService.insertBooking(manager, {
+          bookingCode,
           propertyId: property.id,
-          name: dto.guestName,
-          phone: dto.guestPhone,
-          email: dto.guestEmail,
-        }),
-      );
-    }
-
-    const createBookingPayload: CreateBookingDto = {
-      guestId: guest.id,
-      propertyId: property.id,
-      checkIn: new Date(dto.checkIn),
-      checkOut: new Date(dto.checkOut),
-      status: BookingStatus.PENDING,
-      source: 'website',
-      notes: dto.notes,
-      adults: dto.adults ?? 1,
-      children: dto.children ?? 0,
-      rooms: [
-        {
-          roomId: selectedRoom.id,
-          priceAtBooking: Number(roomType.basePrice || 0),
-        },
-      ],
-    };
-    const booking = await this.bookingService.create(createBookingPayload);
+          guestId: guest.id,
+          checkIn: stay.checkIn,
+          checkOut: stay.checkOut,
+          status: BookingStatus.PENDING,
+          source: 'website',
+          notes: dto.notes?.trim() || undefined,
+          adults: dto.adults ?? 1,
+          children: dto.children ?? 0,
+          rooms: [
+            {
+              roomId: room.id,
+              priceAtBooking: Number(roomType.basePrice || 0),
+            },
+          ],
+        });
+      }),
+    );
 
     return {
       id: booking.id,
+      bookingCode: booking.bookingCode,
       code: booking.bookingCode,
       status: booking.status,
       message: 'Booking created successfully',

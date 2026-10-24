@@ -12,7 +12,19 @@ import {
   CreateBankAccountDto,
   CreateLabelDto,
   CreatePrintTemplateDto,
+  CreateCategoryDto,
+  CreateBookingSourceDto,
+  UpdatePaymentMethodDto,
+  UpdateBankAccountDto,
+  UpdateLabelDto,
+  UpdatePrintTemplateDto,
+  UpdateCategoryDto,
+  UpdateBookingSourceDto,
 } from './dto/settings.dto';
+
+// By-id lookups are limited to the caller's property when one is known
+const scoped = (id: string, propertyId?: string) =>
+  propertyId ? { id, propertyId } : { id };
 
 @Injectable()
 export class SettingsService {
@@ -44,15 +56,15 @@ export class SettingsService {
     return this.paymentMethodRepo.save(method);
   }
 
-  async updatePaymentMethod(id: string, dto: Partial<CreatePaymentMethodDto>) {
-    const method = await this.paymentMethodRepo.findOne({ where: { id } });
+  async updatePaymentMethod(id: string, dto: UpdatePaymentMethodDto, propertyId?: string) {
+    const method = await this.paymentMethodRepo.findOne({ where: scoped(id, propertyId) });
     if (!method) throw new NotFoundException('Payment method not found');
     Object.assign(method, dto);
     return this.paymentMethodRepo.save(method);
   }
 
-  async removePaymentMethod(id: string) {
-    const method = await this.paymentMethodRepo.findOne({ where: { id } });
+  async removePaymentMethod(id: string, propertyId?: string) {
+    const method = await this.paymentMethodRepo.findOne({ where: scoped(id, propertyId) });
     if (!method) throw new NotFoundException('Payment method not found');
     await this.paymentMethodRepo.remove(method);
     return { success: true };
@@ -77,8 +89,8 @@ export class SettingsService {
     return this.bankAccountRepo.save(account);
   }
 
-  async updateBankAccount(id: string, dto: Partial<CreateBankAccountDto>) {
-    const account = await this.bankAccountRepo.findOne({ where: { id } });
+  async updateBankAccount(id: string, dto: UpdateBankAccountDto, propertyId?: string) {
+    const account = await this.bankAccountRepo.findOne({ where: scoped(id, propertyId) });
     if (!account) throw new NotFoundException('Bank account not found');
     if (dto.isDefault) {
       await this.bankAccountRepo.update(
@@ -90,8 +102,8 @@ export class SettingsService {
     return this.bankAccountRepo.save(account);
   }
 
-  async removeBankAccount(id: string) {
-    const account = await this.bankAccountRepo.findOne({ where: { id } });
+  async removeBankAccount(id: string, propertyId?: string) {
+    const account = await this.bankAccountRepo.findOne({ where: scoped(id, propertyId) });
     if (!account) throw new NotFoundException('Bank account not found');
     await this.bankAccountRepo.remove(account);
     return { success: true };
@@ -105,7 +117,7 @@ export class SettingsService {
     });
   }
 
-  createBookingSource(dto: { name: string; type?: string; propertyId: string }) {
+  createBookingSource(dto: CreateBookingSourceDto) {
     const source = this.bookingSourceRepo.create({
       name: dto.name,
       type: dto.type || 'direct',
@@ -114,15 +126,15 @@ export class SettingsService {
     return this.bookingSourceRepo.save(source);
   }
 
-  async updateBookingSource(id: string, dto: { name?: string; type?: string; isActive?: boolean }) {
-    const source = await this.bookingSourceRepo.findOne({ where: { id } });
+  async updateBookingSource(id: string, dto: UpdateBookingSourceDto, propertyId?: string) {
+    const source = await this.bookingSourceRepo.findOne({ where: scoped(id, propertyId) });
     if (!source) throw new NotFoundException('Booking source not found');
     Object.assign(source, dto);
     return this.bookingSourceRepo.save(source);
   }
 
-  async removeBookingSource(id: string) {
-    const source = await this.bookingSourceRepo.findOne({ where: { id } });
+  async removeBookingSource(id: string, propertyId?: string) {
+    const source = await this.bookingSourceRepo.findOne({ where: scoped(id, propertyId) });
     if (!source) throw new NotFoundException('Booking source not found');
     await this.bookingSourceRepo.remove(source);
     return { success: true };
@@ -141,15 +153,15 @@ export class SettingsService {
     return this.labelRepo.save(label);
   }
 
-  async updateLabel(id: string, dto: Partial<CreateLabelDto>) {
-    const label = await this.labelRepo.findOne({ where: { id } });
+  async updateLabel(id: string, dto: UpdateLabelDto, propertyId?: string) {
+    const label = await this.labelRepo.findOne({ where: scoped(id, propertyId) });
     if (!label) throw new NotFoundException('Label not found');
     Object.assign(label, dto);
     return this.labelRepo.save(label);
   }
 
-  async removeLabel(id: string) {
-    const label = await this.labelRepo.findOne({ where: { id } });
+  async removeLabel(id: string, propertyId?: string) {
+    const label = await this.labelRepo.findOne({ where: scoped(id, propertyId) });
     if (!label) throw new NotFoundException('Label not found');
     await this.labelRepo.remove(label);
     return { success: true };
@@ -166,7 +178,7 @@ export class SettingsService {
     });
   }
 
-  createCategory(dto: { name: string; type?: string; propertyId: string }) {
+  createCategory(dto: CreateCategoryDto) {
     const category = this.categoryRepo.create({
       name: dto.name,
       type: dto.type || 'guest',
@@ -175,16 +187,16 @@ export class SettingsService {
     return this.categoryRepo.save(category);
   }
 
-  async updateCategory(id: string, dto: { name?: string; type?: string }) {
-    const category = await this.categoryRepo.findOne({ where: { id } });
+  async updateCategory(id: string, dto: UpdateCategoryDto, propertyId?: string) {
+    const category = await this.categoryRepo.findOne({ where: scoped(id, propertyId) });
     if (!category) throw new NotFoundException('Category not found');
 
     Object.assign(category, dto);
     return this.categoryRepo.save(category);
   }
 
-  async removeCategory(id: string) {
-    const category = await this.categoryRepo.findOne({ where: { id } });
+  async removeCategory(id: string, propertyId?: string) {
+    const category = await this.categoryRepo.findOne({ where: scoped(id, propertyId) });
     if (!category) throw new NotFoundException('Category not found');
     await this.categoryRepo.remove(category);
     return { success: true };
@@ -221,16 +233,16 @@ export class SettingsService {
     return this.printTemplateRepo.save(created);
   }
 
-  async updatePrintTemplate(id: string, dto: Partial<CreatePrintTemplateDto>) {
-    const template = await this.printTemplateRepo.findOne({ where: { id } });
+  async updatePrintTemplate(id: string, dto: UpdatePrintTemplateDto, propertyId?: string) {
+    const template = await this.printTemplateRepo.findOne({ where: scoped(id, propertyId) });
     if (!template) throw new NotFoundException('Print template not found');
 
     Object.assign(template, dto);
     return this.printTemplateRepo.save(template);
   }
 
-  async removePrintTemplate(id: string) {
-    const template = await this.printTemplateRepo.findOne({ where: { id } });
+  async removePrintTemplate(id: string, propertyId?: string) {
+    const template = await this.printTemplateRepo.findOne({ where: scoped(id, propertyId) });
     if (!template) throw new NotFoundException('Print template not found');
     await this.printTemplateRepo.remove(template);
     return { success: true };

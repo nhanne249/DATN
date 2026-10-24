@@ -6,6 +6,7 @@ import {
   UpdateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Property } from '../../property/entities/property.entity';
@@ -19,6 +20,7 @@ export interface AssetAttribute {
 }
 
 @Entity('asset_schemas')
+@Index(['propertyId'])
 export class AssetSchema {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')

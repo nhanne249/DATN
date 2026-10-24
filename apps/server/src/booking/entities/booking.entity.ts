@@ -7,6 +7,7 @@ import {
   ManyToOne,
   OneToMany,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Property } from '../../property/entities/property.entity';
@@ -26,6 +27,10 @@ export enum BookingStatus {
 }
 
 @Entity('bookings')
+@Index('UQ_bookings_booking_code', ['bookingCode'], { unique: true })
+@Index(['propertyId', 'checkIn'])
+@Index(['propertyId', 'createdAt'])
+@Index(['guestId'])
 export class Booking {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')
@@ -99,8 +104,10 @@ export class Booking {
   @Column()
   guestId: string;
 
+  // NO ACTION: deleting a guest must never wipe bookings / payments (GuestService refuses it).
+  // Not RESTRICT, which is checked per row and would break the property-level cascade.
   @ManyToOne(() => Guest, (guest: Guest) => guest.bookings, {
-    onDelete: 'CASCADE',
+    onDelete: 'NO ACTION',
   })
   @JoinColumn({ name: 'guestId' })
   guest: Guest;

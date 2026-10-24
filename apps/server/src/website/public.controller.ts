@@ -1,5 +1,14 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { CreatePublicBookingDto } from './dto/public-booking.dto';
 import { PublicService } from './public.service';
 
@@ -21,7 +30,9 @@ export class PublicController {
   }
 
   @Get(':slug/availability')
-  @ApiOperation({ summary: 'Get room availability by date range' })
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Get room availability by date range (yyyy-MM-dd)' })
   getAvailability(
     @Param('slug') slug: string,
     @Query('checkIn') checkIn: string,
@@ -31,6 +42,8 @@ export class PublicController {
   }
 
   @Post(':slug/bookings')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 600_000 } })
   @ApiOperation({ summary: 'Create booking from public website' })
   createBooking(
     @Param('slug') slug: string,

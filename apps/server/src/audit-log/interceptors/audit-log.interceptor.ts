@@ -12,24 +12,37 @@ import { AUDIT_LOG_ACTION_KEY } from '../decorators/audit-log.decorator';
 import { RequestWithUser } from '../../common/interfaces/request-with-user.interface';
 import { Request } from 'express';
 
-const SENSITIVE_KEYS = new Set([
-  'password', 'token', 'accessToken', 'refreshToken',
-  'secret', 'apiKey', 'creditCard', 'cvv', 'pin',
-]);
+// Keys are matched case-insensitively at any depth: password, newPassword, refreshToken,
+// twoFactorSecret, apiKey, otpCode, ... are redacted; keys like bookingCode or passport are not.
+const SENSITIVE_KEY_PATTERN = /password|passwd|passphrase|secret|token|api[_-]?key|credential/i;
+const SENSITIVE_WORDS = new Set(['pass', 'otp', 'pin', 'cvv', 'creditcard', 'cardnumber']);
+const MAX_DEPTH = 10;
+
+function isSensitiveKey(key: string): boolean {
+  if (SENSITIVE_KEY_PATTERN.test(key)) return true;
+  if (SENSITIVE_WORDS.has(key.toLowerCase())) return true;
+  // camelCase / snake_case / kebab-case words, e.g. otpCode, user_pin
+  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s_.-]+/);
+  return words.some((word) => SENSITIVE_WORDS.has(word.toLowerCase()));
+}
+
+function redact(value: unknown, depth = 0): unknown {
+  if (depth > MAX_DEPTH) return '[TRUNCATED]';
+  if (Array.isArray(value)) return value.map((item) => redact(item, depth + 1));
+  if (value && typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) {
+    const result: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      result[k] = isSensitiveKey(k) ? '[REDACTED]' : redact(v, depth + 1);
+    }
+    return result;
+  }
+  return value;
+}
 
 function sanitizeBody(body: unknown): Record<string, unknown> {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return {};
-  const result: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(body as Record<string, unknown>)) {
-    if (SENSITIVE_KEYS.has(k)) {
-      result[k] = '[REDACTED]';
-    } else if (v && typeof v === 'object' && !Array.isArray(v)) {
-      result[k] = sanitizeBody(v);
-    } else {
-      result[k] = v;
-    }
-  }
-  return result;
+  if (!body || typeof body !== 'object') return {};
+  if (Array.isArray(body)) return { items: redact(body) };
+  return redact(body) as Record<string, unknown>;
 }
 
 @Injectable()
@@ -60,7 +73,7 @@ export class AuditLogInterceptor implements NestInterceptor {
 
     const details: Record<string, unknown> = {
       ...sanitizeBody(req.body),
-      params: req.params,
+      params: redact(req.params),
     };
 
     return next.handle().pipe(

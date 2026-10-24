@@ -1,13 +1,13 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useMemo, useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select as UISelect, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { toast } from 'sonner';
-import axiosInstance from '@/lib/axios';
 import { useBookingMutation } from '../hooks/use-bookings';
+import { useServices } from '../hooks/use-services';
+import { toNumber, formatMoney } from '@/lib/format';
 
 interface ServiceUsageModalProps {
   isOpen: boolean;
@@ -18,16 +18,16 @@ interface ServiceUsageModalProps {
 
 export function ServiceUsageModal({ isOpen, onClose, booking, propertyId }: ServiceUsageModalProps) {
   const { addServiceUsage } = useBookingMutation();
-  const [availableServices, setAvailableServices] = useState<any[]>([]);
+  const { data: servicesData } = useServices(isOpen ? propertyId : '');
+  // decimals may arrive as strings — coerce prices once here
+  const availableServices = useMemo(
+    () =>
+      (Array.isArray(servicesData) ? servicesData : [])
+        .filter((x: any) => x.isActive !== false)
+        .map((x: any) => ({ ...x, price: toNumber(x.price) })),
+    [servicesData],
+  );
   const [serviceForm, setServiceForm] = useState({ serviceId: '', quantity: 1, amount: 0 });
-
-  useEffect(() => {
-    if (isOpen && availableServices.length === 0) {
-      axiosInstance.get(`/services?propertyId=${propertyId}&isActive=true`)
-        .then((res: any) => setAvailableServices(res.data || []))
-        .catch(err => console.error("Failed to load services", err));
-    }
-  }, [isOpen, propertyId]);
 
   const handleServiceSelect = (serviceId: string) => {
     const s = availableServices.find(x => x.id === serviceId);
@@ -55,12 +55,12 @@ export function ServiceUsageModal({ isOpen, onClose, booking, propertyId }: Serv
         data: {
           serviceName: s?.name || '',
           quantity: serviceForm.quantity,
-          priceAtBooking: s?.price || 0,
+          priceAtBooking: toNumber(s?.price),
           notes: ''
         }
       });
       onClose();
-    } catch (error) {
+    } catch {
       // toast handled in hook
     }
   };
@@ -92,7 +92,7 @@ export function ServiceUsageModal({ isOpen, onClose, booking, propertyId }: Serv
               <SelectContent className="bg-gray-50 border-gray-200 text-gray-800">
                 {availableServices.map(s => (
                   <SelectItem key={s.id} value={s.id}>
-                    {s.name} - {s.price.toLocaleString('vi-VN')}₫/lần
+                    {s.name} - {formatMoney(s.price)}₫/lần
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -114,7 +114,7 @@ export function ServiceUsageModal({ isOpen, onClose, booking, propertyId }: Serv
               <label className="text-xs font-medium text-gray-500">Thành tiền (VND)</label>
               <Input
                 readOnly
-                value={serviceForm.amount.toLocaleString('vi-VN')}
+                value={formatMoney(serviceForm.amount)}
                 className="bg-gray-50 border-gray-200 font-bold text-emerald-400 cursor-not-allowed opacity-80"
               />
             </div>

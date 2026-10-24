@@ -7,6 +7,7 @@ import {
   ManyToOne,
   JoinColumn,
   OneToOne,
+  Index,
 } from 'typeorm';
 import { Property } from '../../property/entities/property.entity';
 import { Vehicle, VehicleType } from './vehicle.entity';
@@ -20,6 +21,8 @@ export enum RentalStatus {
 }
 
 @Entity('vehicle_rentals')
+@Index(['propertyId', 'createdAt'])
+@Index(['vehicleId'])
 export class VehicleRental {
   @PrimaryGeneratedColumn('uuid')
   id: string;

@@ -1,5 +1,6 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,10 +28,6 @@ export default function InventoryPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || '';
 
-    const [items, setItems] = useState<any[]>([]);
-    const [transactions, setTransactions] = useState<any[]>([]);
-    const [lowStock, setLowStock] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
     const [search, setSearch] = useState('');
 
     // Item dialog
@@ -41,25 +38,29 @@ export default function InventoryPage() {
     const [txOpen, setTxOpen] = useState(false);
     const [txForm, setTxForm] = useState({ itemId: '', type: 'IN', quantity: '1', unitCost: '', note: '' });
 
-    useEffect(() => {
-        if (!propertyId) return;
-        fetchAll();
-    }, [propertyId]);
-
-    const fetchAll = async () => {
-        setLoading(true);
-        try {
-            const [itemsRes, txRes, lowRes] = await Promise.all([
-                axiosInstance.get('/inventory/items', { params: { propertyId } }),
-                axiosInstance.get('/inventory/transactions', { params: { propertyId } }),
-                axiosInstance.get('/inventory/items/low-stock', { params: { propertyId } }),
-            ]);
-            setItems(Array.isArray(itemsRes.data) ? itemsRes.data : itemsRes.data?.data || []);
-            setTransactions(Array.isArray(txRes.data) ? txRes.data : txRes.data?.data || []);
-            setLowStock(Array.isArray(lowRes.data) ? lowRes.data : lowRes.data?.data || []);
-        } catch { toast.error('Không thể tải dữ liệu kho'); }
-        finally { setLoading(false); }
-    };
+    const { data: inventory, isLoading: loading, refetch } = useQuery({
+        queryKey: ['inventory', propertyId],
+        queryFn: async () => {
+            const asList = (data: unknown) =>
+                (Array.isArray(data) ? data : (data as { data?: unknown[] } | null)?.data || []) as any[];
+            try {
+                const [itemsRes, txRes, lowRes] = await Promise.all([
+                    axiosInstance.get('/inventory/items', { params: { propertyId } }),
+                    axiosInstance.get('/inventory/transactions', { params: { propertyId } }),
+                    axiosInstance.get('/inventory/items/low-stock', { params: { propertyId } }),
+                ]);
+                return { items: asList(itemsRes.data), transactions: asList(txRes.data), lowStock: asList(lowRes.data) };
+            } catch (error) {
+                toast.error('Không thể tải dữ liệu kho');
+                throw error;
+            }
+        },
+        enabled: !!propertyId,
+    });
+    const items = inventory?.items ?? [];
+    const transactions = inventory?.transactions ?? [];
+    const lowStock = inventory?.lowStock ?? [];
+    const fetchAll = () => { void refetch(); };
 
     const openCreate = () => {
         setItemForm({ id: '', name: '', description: '', unit: 'cái', category: '', minStock: '0', unitCost: '' });

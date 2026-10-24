@@ -8,8 +8,28 @@ export interface OtaChannel {
   lastSyncAt?: string;
   status?: 'connected' | 'disconnected' | 'error';
   otaMappings?: OtaMapping[];
+  /** Secrets come back masked ("****abcd"); these flags tell whether one is stored */
+  hasApiKey?: boolean;
+  hasWebhookSecret?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ChannexPushResult {
+  success: boolean;
+  values: number;
+  warnings?: unknown[];
+}
+
+export interface PushAriResult {
+  /** false when Channex rejected values (meta.warnings) */
+  success: boolean;
+  dateFrom: string;
+  dateTo: string;
+  availability: ChannexPushResult;
+  rates: ChannexPushResult & { pushed: boolean };
+  /** Room types whose rate was not pushed, with the reason */
+  ratesSkipped?: string[];
 }
 
 export interface OtaMapping {

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { formatMoney, sumBy } from '@/lib/format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -40,7 +41,7 @@ export default function EInvoicePage() {
   const rows = data.map((item) => [
     item.invoiceNo,
     item.customerName,
-    `${item.total.toLocaleString('vi-VN')} VND`,
+    `${formatMoney(item.total)} VND`,
     <Badge
       key={item.id}
       className={
@@ -51,7 +52,7 @@ export default function EInvoicePage() {
             : 'bg-orange-600/20 text-orange-300'
       }
     >
-      {item.status === 'Issued' ? 'Đã phát hành' : item.status === 'Rejected' ? 'Bị từ chối' : 'Đang xử lý'}
+      {item.status === 'Issued' ? 'Đã phát hành' : item.status === 'Rejected' ? 'Bị từ chối' : item.status || 'Đang xử lý'}
     </Badge>,
   ]);
 
@@ -84,7 +85,7 @@ export default function EInvoicePage() {
           },
           {
             label: 'Giá trị phát hành',
-            value: `${data.reduce((sum, item) => sum + item.total, 0).toLocaleString('vi-VN')} VND`,
+            value: `${formatMoney(sumBy(data, (item) => item.total))} VND`,
             hint: 'Tổng giá trị hóa đơn từ payment data',
           },
           {

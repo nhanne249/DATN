@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { portalService } from '../services/portal.service';
 import { toast } from 'sonner';
+import { useAuthStore } from '@/store/use-auth-store';
+import { getErrorMessage } from '@/lib/errors';
 
 export const useMonthlyCalendar = (propertyId: string, year?: number, month?: number) => {
   return useQuery({
@@ -83,9 +85,12 @@ export const useEInvoices = (propertyId: string) => {
 };
 
 export const useAccountSummary = () => {
+  const userId = useAuthStore((s) => s.user?.id);
   return useQuery({
-    queryKey: ['portal', 'account', 'summary'],
+    // user-scoped: never serve one account's summary to another user
+    queryKey: ['portal', 'account', 'summary', userId],
     queryFn: () => portalService.getAccountSummary().then((res) => res.data),
+    enabled: !!userId,
   });
 };
 
@@ -107,10 +112,16 @@ export const usePortalMutation = (propertyId?: string) => {
       toast.success(message);
     },
     onError: (error: unknown) => {
-      const msg = error instanceof Error ? error.message : 'Operation failed';
-      toast.error(msg);
+      // shows the server message (e.g. 403 "wrong current password", 429 rate limit)
+      toast.error(getErrorMessage(error, 'Thao tác thất bại'));
     },
   });
+
+  const onErrorOnly = {
+    onError: (error: unknown) => {
+      toast.error(getErrorMessage(error, 'Thao tác thất bại'));
+    },
+  };
 
   const createCalendarShare = useMutation({
     mutationFn: portalService.createCalendarShare,
@@ -213,9 +224,21 @@ export const usePortalMutation = (propertyId?: string) => {
     ...withSuccess('Đã xuất lịch sử đồng bộ'),
   });
 
+  // Report what actually happened instead of a blanket success toast.
   const resyncChannels = useMutation({
     mutationFn: portalService.resyncChannels,
-    ...withSuccess('Đã khởi tạo đồng bộ lại'),
+    ...onErrorOnly,
+    onSuccess: (res: any) => {
+      invalidatePortal();
+      const r = res?.data ?? {};
+      const synced = Number(r.synced) || 0;
+      const failed = Number(r.failed) || 0;
+      const notSupported = Number(r.notSupported) || 0;
+      const summary = `Đồng bộ: ${synced} thành công, ${failed} lỗi, ${notSupported} kênh chưa hỗ trợ`;
+      if (failed > 0) toast.error(summary);
+      else if (synced === 0) toast.info(summary);
+      else toast.success(summary);
+    },
   });
 
   const createRecurringExpense = useMutation({
@@ -230,7 +253,17 @@ export const usePortalMutation = (propertyId?: string) => {
 
   const syncEInvoices = useMutation({
     mutationFn: portalService.syncEInvoices,
-    ...withSuccess('Đã đồng bộ hóa đơn điện tử'),
+    ...onErrorOnly,
+    onSuccess: (res: any) => {
+      invalidatePortal();
+      const r = res?.data ?? {};
+      const synced = Number(r.synced) || 0;
+      const message = typeof r.message === 'string' && r.message
+        ? r.message
+        : `Đã đồng bộ ${synced} hóa đơn${r.pending ? `, ${r.pending} đang chờ` : ''}`;
+      if (synced > 0) toast.success(message);
+      else toast.info(message);
+    },
   });
 
   const updateAccountProfile = useMutation({

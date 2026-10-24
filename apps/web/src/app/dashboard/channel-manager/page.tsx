@@ -15,12 +15,14 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthStore } from '@/store/use-auth-store';
 import { useRoomTypes } from '@/features/rooms/hooks/use-rooms';
 import { toast } from 'sonner';
+import type { CreateOtaChannelDto, OtaChannel } from '@/features/ota/types';
 
 export default function ChannelManagerPage() {
   const { activePropertyId: propertyId } = useAuthStore();
   const [activeTab, setActiveTab] = useState('overview');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  const [editingChannel, setEditingChannel] = useState<OtaChannel | null>(null);
   const [mappingForm, setMappingForm] = useState({
     roomTypeId: '',
     externalRoomId: '',
@@ -37,6 +39,19 @@ export default function ChannelManagerPage() {
   const handleAddChannel = (data: any) => {
     createChannel.mutate(data);
     setIsAddModalOpen(false);
+  };
+
+  const handleEditChannel = (data: CreateOtaChannelDto) => {
+    if (!editingChannel || !propertyId) return;
+    updateChannel.mutate(
+      {
+        id: editingChannel.id,
+        propertyId,
+        // Omitted / empty secrets keep the stored value on the server
+        dto: { name: data.name, ...(data.credentials ? { credentials: data.credentials } : {}) },
+      },
+      { onSuccess: () => setEditingChannel(null) },
+    );
   };
 
   const handleToggleConnect = (channel: { id: string; isActive: boolean }) => {
@@ -150,6 +165,7 @@ export default function ChannelManagerPage() {
                     setActiveTab('mappings');
                   }}
                   onConnect={() => handleToggleConnect(channel)}
+                  onEdit={setEditingChannel}
                   onPushARI={handlePushARI}
                   onPullReservations={handlePullReservations}
                   isPushingARI={pushARI.isPending}
@@ -218,7 +234,7 @@ export default function ChannelManagerPage() {
                     </select>
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="externalRoomId">Room ID trên OTA</Label>
+                    <Label htmlFor="externalRoomId">Room Type ID trên Channex/OTA</Label>
                     <Input
                       id="externalRoomId"
                       value={mappingForm.externalRoomId}
@@ -233,7 +249,7 @@ export default function ChannelManagerPage() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="externalRateId">Mã giá (Rate Plan)</Label>
+                    <Label htmlFor="externalRateId">Rate Plan ID (để đẩy giá)</Label>
                     <Input
                       id="externalRateId"
                       value={mappingForm.externalRateId}
@@ -305,6 +321,15 @@ export default function ChannelManagerPage() {
         onSubmit={handleAddChannel}
         propertyId={propertyId || ''}
         isPending={createChannel.isPending}
+      />
+
+      <AddChannelModal
+        channel={editingChannel}
+        isOpen={!!editingChannel}
+        onClose={() => setEditingChannel(null)}
+        onSubmit={handleEditChannel}
+        propertyId={propertyId || ''}
+        isPending={updateChannel.isPending}
       />
     </div>
   );

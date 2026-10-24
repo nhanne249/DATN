@@ -6,10 +6,12 @@ import {
   ManyToOne,
   JoinColumn,
   OneToMany,
+  Index,
 } from 'typeorm';
 import { Property } from '../../property/entities/property.entity';
 
 @Entity('labels')
+@Index(['propertyId'])
 export class Label {
   @PrimaryGeneratedColumn('uuid')
   id: string;

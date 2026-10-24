@@ -6,12 +6,14 @@ import {
   UpdateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Booking } from './booking.entity';
 import { Service } from './service.entity';
 
 @Entity('service_usages')
+@Index(['bookingId'])
 export class ServiceUsage {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')
@@ -42,7 +44,7 @@ export class ServiceUsage {
   bookingId: string;
 
   @ManyToOne(() => Booking, (booking: Booking) => booking.serviceUsages, {
-    onDelete: 'CASCADE',
+    onDelete: 'NO ACTION',
   })
   @JoinColumn({ name: 'bookingId' })
   booking: Booking;

@@ -9,6 +9,7 @@ import {
   UseGuards,
   Request,
   ForbiddenException,
+  Query,
 } from '@nestjs/common';
 import { UserService } from './user.service';
 import { CreateUserDto } from './dto/create-user.dto';
@@ -72,14 +73,14 @@ export class UserController {
   @RequirePermission('entity.user', 'view')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'List internal users for current property' })
-  listInternalUsers(@Request() req: RequestWithUser) {
-    // Admin without propertyId sees all users; property-scoped users see their property
-    if (req.user.role === ROLE.ADMIN && !req.user.propertyId) {
+  listInternalUsers(@Request() req: RequestWithUser, @Query('propertyId') requestedPropertyId?: string) {
+    // Admin without a selected property sees all users; property-scoped users see their property
+    if (req.user.role === ROLE.ADMIN && !requestedPropertyId && !req.user.propertyId) {
       return this.userService.findAll();
     }
-    const propertyId = req.user.propertyId;
-    if (!propertyId) throw new ForbiddenException('No property associated with this account');
-    return this.userService.findInternalUsersByProperty(propertyId);
+    return this.userService.findInternalUsersByProperty(
+      this.resolveStaffPropertyId(req, requestedPropertyId),
+    );
   }
 
   @Post('internal')
@@ -89,10 +90,13 @@ export class UserController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create internal user (staff) for current property' })
   @AuditLog('CREATE_INTERNAL_USER')
-  createInternalUser(@Body() dto: CreateInternalUserDto, @Request() req: RequestWithUser) {
-    const propertyId = req.user.propertyId;
-    if (!propertyId) throw new ForbiddenException('No property associated with this account');
-    return this.userService.createInternalUser(propertyId, dto);
+  createInternalUser(
+    @Body() dto: CreateInternalUserDto,
+    @Request() req: RequestWithUser,
+    @Query('propertyId') requestedPropertyId?: string,
+  ) {
+    const propertyId = this.resolveStaffPropertyId(req, requestedPropertyId);
+    return this.userService.createInternalUser(req.user, propertyId, dto);
   }
 
   @Patch('internal/:id')
@@ -106,10 +110,10 @@ export class UserController {
     @Param('id') id: string,
     @Body() dto: UpdateInternalUserDto,
     @Request() req: RequestWithUser,
+    @Query('propertyId') requestedPropertyId?: string,
   ) {
-    const propertyId = req.user.propertyId;
-    if (!propertyId) throw new ForbiddenException('No property associated with this account');
-    return this.userService.updateInternalUser(id, propertyId, dto);
+    const propertyId = this.resolveStaffPropertyId(req, requestedPropertyId);
+    return this.userService.updateInternalUser(req.user, id, propertyId, dto);
   }
 
   @Delete('internal/:id')
@@ -119,10 +123,13 @@ export class UserController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Delete internal user' })
   @AuditLog('DELETE_INTERNAL_USER')
-  removeInternalUser(@Param('id') id: string, @Request() req: RequestWithUser) {
-    const propertyId = req.user.propertyId;
-    if (!propertyId) throw new ForbiddenException('No property associated with this account');
-    return this.userService.removeInternalUser(id, propertyId);
+  removeInternalUser(
+    @Param('id') id: string,
+    @Request() req: RequestWithUser,
+    @Query('propertyId') requestedPropertyId?: string,
+  ) {
+    const propertyId = this.resolveStaffPropertyId(req, requestedPropertyId);
+    return this.userService.removeInternalUser(req.user, id, propertyId);
   }
 
   @Post('internal/:id/toggle-lock')
@@ -132,10 +139,21 @@ export class UserController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Lock/unlock internal user account' })
   @AuditLog('TOGGLE_LOCK_INTERNAL_USER')
-  toggleInternalUserLock(@Param('id') id: string, @Request() req: RequestWithUser) {
-    const propertyId = req.user.propertyId;
+  toggleInternalUserLock(
+    @Param('id') id: string,
+    @Request() req: RequestWithUser,
+    @Query('propertyId') requestedPropertyId?: string,
+  ) {
+    const propertyId = this.resolveStaffPropertyId(req, requestedPropertyId);
+    return this.userService.toggleInternalUserLock(req.user, id, propertyId);
+  }
+
+  /** Staff routes act on the caller's own property; only a system admin may pick one via ?propertyId= */
+  private resolveStaffPropertyId(req: RequestWithUser, requestedPropertyId?: string): string {
+    const propertyId =
+      req.user.role === ROLE.ADMIN ? requestedPropertyId || req.user.propertyId : req.user.propertyId;
     if (!propertyId) throw new ForbiddenException('No property associated with this account');
-    return this.userService.toggleInternalUserLock(id, propertyId);
+    return propertyId;
   }
 
   // ── Admin-only user management (param routes AFTER static routes) ────────

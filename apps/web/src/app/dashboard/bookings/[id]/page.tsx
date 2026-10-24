@@ -1,7 +1,8 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams, useRouter } from 'next/navigation';
-import { differenceInDays } from 'date-fns';
+import { differenceInCalendarDays } from 'date-fns';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -19,19 +20,34 @@ import { toast } from 'sonner';
 import axiosInstance from '@/lib/axios';
 import { ServiceUsageModal } from '@/features/bookings/components/ServiceUsageModal';
 import { useAuthStore } from '@/store/use-auth-store';
+import { useBooking, useBookingMutation, invalidateBookingQueries } from '@/features/bookings/hooks/use-bookings';
+import { PAYMENT_METHOD_OPTIONS, PaymentMethod, getBookingBill } from '@/features/bookings/services/booking.service';
+import { toNumber, formatMoney } from '@/lib/format';
 
 export default function BookingDetailPage() {
     const params = useParams();
     const router = useRouter();
     const { activePropertyId } = useAuthStore();
-    const [booking, setBooking] = useState<any>(null);
-    const [loading, setLoading] = useState(true);
-    const [actionLoading, setActionLoading] = useState(false);
+    const userId = useAuthStore((st) => st.user?.id);
+    const bookingId = typeof params.id === 'string' ? params.id : '';
+    const queryClient = useQueryClient();
+
+    // react-query so every mutation (here or elsewhere) refreshes this page, the lists and the calendar
+    const { data: bookingData, isLoading: loading } = useBooking(bookingId);
+    const booking = bookingData as any;
+    const { data: minibar } = useQuery<{ totalAmount: number; transactions: any[] }>({
+        queryKey: ['booking-minibar', bookingId, userId],
+        queryFn: () => axiosInstance.get(`/bookings/${bookingId}/minibar`).then((res) => res.data),
+        enabled: !!bookingId,
+        staleTime: 0, // recorded from the minibar screen, like the booking bill (see useBooking)
+    });
+    const { updateBooking, addPayment, cancelBooking, isUpdating, isAddingPayment, isCancelling } = useBookingMutation();
+    const actionLoading = isUpdating || isAddingPayment || isCancelling;
 
     // Payment dialog
     const [paymentOpen, setPaymentOpen] = useState(false);
     const [paymentAmount, setPaymentAmount] = useState('');
-    const [paymentMethod, setPaymentMethod] = useState('CASH');
+    const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
     const [paymentNote, setPaymentNote] = useState('');
 
     // Cancel dialog
@@ -41,89 +57,56 @@ export default function BookingDetailPage() {
     // Service usage modal
     const [serviceModalOpen, setServiceModalOpen] = useState(false);
 
-    // Minibar
-    const [minibar, setMinibar] = useState<{ totalAmount: number; transactions: any[] } | null>(null);
+    const refreshBooking = () => invalidateBookingQueries(queryClient, bookingId);
+    const remainingForPayment = booking
+        ? (booking.remainingAmount !== undefined && booking.remainingAmount !== null
+            ? toNumber(booking.remainingAmount)
+            : Math.max(0, toNumber(booking.totalAmount) - toNumber(booking.paidAmount)))
+        : 0;
 
-    const fetchBooking = async () => {
-        try {
-            const [bookingRes, minibarRes] = await Promise.all([
-                axiosInstance.get(`/bookings/${params.id}`),
-                axiosInstance.get(`/bookings/${params.id}/minibar`),
-            ]);
-            setBooking(bookingRes.data);
-            setMinibar(minibarRes.data);
-        } catch {
-            toast.error('Không thể tải thông tin đặt phòng');
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    useEffect(() => {
-        if (params.id) fetchBooking();
-    }, [params.id]);
-
+    // Mutations show the server's error message themselves (e.g. invalid status transition).
     const handleCheckIn = async () => {
-        setActionLoading(true);
         try {
-            await axiosInstance.patch(`/bookings/${booking.id}`, { status: 'CHECKED_IN' });
-            toast.success('Khách đã nhận phòng!');
-            fetchBooking();
-        } catch (e: any) {
-            toast.error(e.message || 'Không thể cập nhật trạng thái');
-        } finally {
-            setActionLoading(false);
-        }
+            await updateBooking({ id: booking.id, data: { status: 'CHECKED_IN' }, successMessage: 'Khách đã nhận phòng!' });
+        } catch { /* toast shown by the mutation */ }
     };
 
     const handleCheckOut = async () => {
-        setActionLoading(true);
         try {
-            await axiosInstance.patch(`/bookings/${booking.id}`, { status: 'CHECKED_OUT' });
-            toast.success('Khách đã trả phòng!');
-            fetchBooking();
-        } catch (e: any) {
-            toast.error(e.message || 'Không thể cập nhật trạng thái');
-        } finally {
-            setActionLoading(false);
-        }
+            // The server re-prices the stay by the actual number of nights.
+            await updateBooking({
+                id: booking.id,
+                data: { status: 'CHECKED_OUT', checkOut: new Date().toISOString() },
+                successMessage: 'Khách đã trả phòng!',
+            });
+        } catch { /* toast shown by the mutation */ }
     };
 
     const handleConfirm = async () => {
-        setActionLoading(true);
         try {
-            await axiosInstance.patch(`/bookings/${booking.id}`, { status: 'CONFIRMED' });
-            toast.success('Đã xác nhận đặt phòng!');
-            fetchBooking();
-        } catch (e: any) {
-            toast.error(e.message || 'Không thể xác nhận');
-        } finally {
-            setActionLoading(false);
-        }
+            await updateBooking({ id: booking.id, data: { status: 'CONFIRMED' }, successMessage: 'Đã xác nhận đặt phòng!' });
+        } catch { /* toast shown by the mutation */ }
     };
 
     const handleAddPayment = async () => {
-        if (!paymentAmount || Number(paymentAmount) <= 0) {
+        const amount = Math.round(Number(paymentAmount) * 100) / 100;
+        if (!paymentAmount || !Number.isFinite(amount) || amount <= 0) {
             toast.error('Vui lòng nhập số tiền hợp lệ');
             return;
         }
-        setActionLoading(true);
+        if (amount > remainingForPayment) {
+            toast.error(`Số tiền vượt quá số còn phải thu (${formatMoney(remainingForPayment)} ₫)`);
+            return;
+        }
         try {
-            await axiosInstance.post(`/bookings/${booking.id}/payments`, {
-                amount: Number(paymentAmount),
-                paymentMethod,
-                notes: paymentNote || undefined,
+            await addPayment({
+                bookingId: booking.id,
+                data: { amount, paymentMethod, notes: paymentNote.trim() || undefined },
             });
-            toast.success('Ghi nhận thanh toán thành công!');
             setPaymentOpen(false);
             setPaymentAmount('');
             setPaymentNote('');
-            fetchBooking();
-        } catch (e: any) {
-            toast.error(e.message || 'Không thể ghi nhận thanh toán');
-        } finally {
-            setActionLoading(false);
-        }
+        } catch { /* toast shown by the mutation */ }
     };
 
     const handleCancel = async () => {
@@ -131,18 +114,11 @@ export default function BookingDetailPage() {
             toast.error('Vui lòng nhập lý do hủy');
             return;
         }
-        setActionLoading(true);
         try {
-            await axiosInstance.post(`/bookings/${booking.id}/cancel`, { reason: cancelReason });
-            toast.success('Đã hủy đặt phòng');
+            await cancelBooking({ id: booking.id, reason: cancelReason });
             setCancelOpen(false);
             setCancelReason('');
-            fetchBooking();
-        } catch (e: any) {
-            toast.error(e.message || 'Không thể hủy đặt phòng');
-        } finally {
-            setActionLoading(false);
-        }
+        } catch { /* toast shown by the mutation */ }
     };
 
     const getStatusColor = (status: string) => {
@@ -179,10 +155,15 @@ export default function BookingDetailPage() {
     const { guest, bookingRooms, payments, serviceUsages } = booking;
     const statusInfo = getStatusColor(booking.status);
     const paymentInfo = getPaymentStr(booking.paymentStatus);
-    const nights = Math.max(1, differenceInDays(new Date(booking.checkOut), new Date(booking.checkIn)));
-    const serviceTotal = serviceUsages?.reduce((a: number, b: any) => a + (b.quantity * b.unitPrice || b.amount || 0), 0) || 0;
-    const minibarTotal = minibar?.totalAmount ?? 0;
-    const remaining = Math.max(0, booking.totalAmount - booking.paidAmount);
+    const nights = Math.max(1, differenceInCalendarDays(new Date(booking.checkOut), new Date(booking.checkIn)));
+    // Server totalAmount already includes services and minibar / laundry / rental charges.
+    const bill = getBookingBill(booking);
+    const totalAmount = bill.totalAmount;
+    const paidAmount = toNumber(booking.paidAmount);
+    const minibarTotal = toNumber(minibar?.totalAmount);
+    const remaining = booking.remainingAmount !== undefined && booking.remainingAmount !== null
+        ? toNumber(booking.remainingAmount)
+        : Math.max(0, totalAmount - paidAmount);
 
     const canConfirm = booking.status === 'PENDING';
     const canCheckIn = booking.status === 'CONFIRMED';
@@ -292,7 +273,7 @@ export default function BookingDetailPage() {
                                             <p className="text-sm text-gray-400">Phòng: <span className="text-amber-400 font-semibold">{br.room?.roomNumber || 'Chưa gán'}</span></p>
                                         </div>
                                         <div className="text-right">
-                                            <p className="text-gray-600 text-sm">{br.price?.toLocaleString('vi-VN')}đ / đêm</p>
+                                            <p className="text-gray-600 text-sm">{formatMoney(br.price ?? br.priceAtBooking)}đ / đêm</p>
                                             <p className="text-gray-400 text-xs">{nights} đêm</p>
                                         </div>
                                     </div>
@@ -320,8 +301,8 @@ export default function BookingDetailPage() {
                                             </p>
                                         </div>
                                         <div className="text-right">
-                                            <p className="text-gray-600">{svc.quantity} × {(svc.unitPrice || 0).toLocaleString('vi-VN')}đ</p>
-                                            <p className="text-emerald-400 font-bold">{(svc.quantity * (svc.unitPrice || 0)).toLocaleString('vi-VN')}đ</p>
+                                            <p className="text-gray-600">{svc.quantity} × {formatMoney(svc.unitPrice)}đ</p>
+                                            <p className="text-emerald-400 font-bold">{formatMoney(svc.amount ?? toNumber(svc.quantity) * toNumber(svc.unitPrice))}đ</p>
                                         </div>
                                     </li>
                                 )) : (
@@ -357,18 +338,18 @@ export default function BookingDetailPage() {
                                             </p>
                                         </div>
                                         <div className="text-right">
-                                            <p className="text-gray-600">{tx.quantity} × {(tx.unitPrice || 0).toLocaleString('vi-VN')}đ</p>
-                                            <p className="text-amber-500 font-bold">{(tx.totalPrice || 0).toLocaleString('vi-VN')}đ</p>
+                                            <p className="text-gray-600">{tx.quantity} × {formatMoney(tx.unitPrice)}đ</p>
+                                            <p className="text-amber-500 font-bold">{formatMoney(tx.totalPrice)}đ</p>
                                         </div>
                                     </li>
                                 )) : (
                                     <li className="p-6 text-center text-gray-400">Không có tiêu thụ minibar.</li>
                                 )}
                             </ul>
-                            {(minibar?.totalAmount ?? 0) > 0 && (
+                            {minibarTotal > 0 && (
                                 <div className="flex justify-between items-center px-4 py-3 border-t border-gray-200 bg-amber-50/50">
                                     <span className="text-sm font-semibold text-gray-600">Tổng minibar</span>
-                                    <span className="text-amber-600 font-bold">{minibarTotal.toLocaleString('vi-VN')}đ</span>
+                                    <span className="text-amber-600 font-bold">{formatMoney(minibarTotal)}đ</span>
                                 </div>
                             )}
                         </CardContent>
@@ -425,34 +406,34 @@ export default function BookingDetailPage() {
                                 </div>
                                 <div className="flex justify-between">
                                     <span className="text-gray-500">Tiền phòng ({nights} đêm)</span>
-                                    <span className="text-gray-600">{(booking.totalAmount - serviceTotal).toLocaleString('vi-VN')}đ</span>
+                                    <span className="text-gray-600">{formatMoney(bill.roomCharge)}đ</span>
                                 </div>
-                                {serviceTotal > 0 && (
+                                {bill.serviceCharges > 0 && (
                                     <div className="flex justify-between">
                                         <span className="text-gray-500">Dịch vụ / phụ thu</span>
-                                        <span className="text-gray-600">{serviceTotal.toLocaleString('vi-VN')}đ</span>
+                                        <span className="text-gray-600">{formatMoney(bill.serviceCharges)}đ</span>
                                     </div>
                                 )}
-                                {minibarTotal > 0 && (
-                                    <div className="flex justify-between">
-                                        <span className="text-gray-500">Minibar</span>
-                                        <span className="text-gray-600">{minibarTotal.toLocaleString('vi-VN')}đ</span>
+                                {bill.extraLines.map((line) => (
+                                    <div key={line.key} className="flex justify-between">
+                                        <span className="text-gray-500">{line.label}</span>
+                                        <span className="text-gray-600">{formatMoney(line.amount)}đ</span>
                                     </div>
-                                )}
+                                ))}
                             </div>
                             <Separator className="bg-gray-100" />
                             <div className="flex justify-between items-center bg-white p-3 rounded border border-gray-200">
                                 <span className="text-gray-600 uppercase text-xs font-bold">Tổng cộng</span>
-                                <span className="text-rose-400 font-bold text-lg">{booking.totalAmount?.toLocaleString('vi-VN')} ₫</span>
+                                <span className="text-rose-400 font-bold text-lg">{formatMoney(totalAmount)} ₫</span>
                             </div>
                             <div className="flex justify-between items-center px-1">
                                 <span className="text-gray-500 text-sm">Đã thu</span>
-                                <span className="text-emerald-400 font-medium">{booking.paidAmount?.toLocaleString('vi-VN')} ₫</span>
+                                <span className="text-emerald-400 font-medium">{formatMoney(paidAmount)} ₫</span>
                             </div>
                             <div className="flex justify-between items-center px-1 pb-1">
                                 <span className="text-gray-500 text-sm font-semibold">Còn lại</span>
                                 <span className={`font-bold ${remaining > 0 ? 'text-rose-300' : 'text-gray-400'}`}>
-                                    {remaining.toLocaleString('vi-VN')} ₫
+                                    {formatMoney(remaining)} ₫
                                 </span>
                             </div>
                         </CardContent>
@@ -470,9 +451,9 @@ export default function BookingDetailPage() {
                                             <div className="flex justify-between">
                                                 <span className="text-gray-600 flex items-center gap-1">
                                                     <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-                                                    {p.amount?.toLocaleString('vi-VN')}đ
+                                                    {formatMoney(p.amount)}đ
                                                 </span>
-                                                <span className="text-xs text-gray-400">{format(new Date(p.paidAt), 'dd/MM/yyyy HH:mm')}</span>
+                                                <span className="text-xs text-gray-400">{format(new Date(p.paidAt || p.createdAt), 'dd/MM/yyyy HH:mm')}</span>
                                             </div>
                                             <div className="flex justify-between mt-1 text-xs">
                                                 <span className="text-gray-400 uppercase">{p.method || p.paymentMethod}</span>
@@ -496,14 +477,16 @@ export default function BookingDetailPage() {
                     <div className="space-y-4 py-4">
                         <div className="bg-gray-50 rounded-lg p-3 text-sm flex justify-between">
                             <span className="text-gray-500">Còn cần thu</span>
-                            <span className="text-rose-400 font-bold">{remaining.toLocaleString('vi-VN')} ₫</span>
+                            <span className="text-rose-400 font-bold">{formatMoney(remaining)} ₫</span>
                         </div>
                         <div className="space-y-2">
                             <Label>Số tiền (VND) <span className="text-red-400">*</span></Label>
                             <Input
                                 type="number"
                                 min="1"
-                                placeholder="0"
+                                max={remaining}
+                                step="0.01"
+                                placeholder={String(remaining)}
                                 value={paymentAmount}
                                 onChange={e => setPaymentAmount(e.target.value)}
                                 className="bg-gray-50 border-gray-200 text-gray-900 font-bold text-lg"
@@ -511,14 +494,14 @@ export default function BookingDetailPage() {
                         </div>
                         <div className="space-y-2">
                             <Label>Phương thức thanh toán</Label>
-                            <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+                            <Select value={paymentMethod} onValueChange={(v) => setPaymentMethod(v as PaymentMethod)}>
                                 <SelectTrigger className="bg-gray-50 border-gray-200 text-gray-700">
                                     <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent className="bg-gray-50 border-gray-200 text-gray-700">
-                                    <SelectItem value="CASH">Tiền mặt</SelectItem>
-                                    <SelectItem value="TRANSFER">Chuyển khoản</SelectItem>
-                                    <SelectItem value="CARD">Thẻ ngân hàng</SelectItem>
+                                    {PAYMENT_METHOD_OPTIONS.map((opt) => (
+                                        <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                                    ))}
                                 </SelectContent>
                             </Select>
                         </div>
@@ -571,7 +554,7 @@ export default function BookingDetailPage() {
             {/* Service usage modal */}
             <ServiceUsageModal
                 isOpen={serviceModalOpen}
-                onClose={() => { setServiceModalOpen(false); fetchBooking(); }}
+                onClose={() => { setServiceModalOpen(false); refreshBooking(); }}
                 booking={booking}
                 propertyId={activePropertyId || ''}
             />

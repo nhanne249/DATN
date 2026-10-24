@@ -29,6 +29,8 @@ interface AuthState {
   hasHydrated: boolean;
   allowedModules: string[] | null;
   permissionsMap: Record<string, string[]>;
+  /** true once /permissions/me has been fetched for the current session (not persisted). */
+  permissionsLoaded: boolean;
   /** @deprecated refreshToken is now stored in httpOnly cookie; kept only for backward-compat reads during migration */
   refreshToken?: string | null;
   setUser: (user: AuthUser | null) => void;
@@ -37,6 +39,7 @@ interface AuthState {
   setHasHydrated: (hydrated: boolean) => void;
   setAllowedModules: (modules: string[] | null) => void;
   setPermissionsMap: (map: Record<string, string[]>) => void;
+  setPermissions: (map: Record<string, string[]>, modules: string[] | null) => void;
   hasPermission: (resource: string, action: string) => boolean;
   logout: () => void;
 }
@@ -49,6 +52,7 @@ export const useAuthStore = create<AuthState>()(
       hasHydrated: false,
       allowedModules: null,
       permissionsMap: {},
+      permissionsLoaded: false,
       refreshToken: null, // kept for backward-compat — will be removed after migration
       setUser: (user) => set({ user }),
       setSession: (user) => {
@@ -64,12 +68,15 @@ export const useAuthStore = create<AuthState>()(
           activePropertyId,
           allowedModules,
           permissionsMap: {},
+          permissionsLoaded: resolvedRole === 'admin',
         });
       },
       setActivePropertyId: (id) => set({ activePropertyId: id }),
       setHasHydrated: (hydrated) => set({ hasHydrated: hydrated }),
       setAllowedModules: (modules) => set({ allowedModules: modules }),
       setPermissionsMap: (map) => set({ permissionsMap: map }),
+      setPermissions: (map, modules) =>
+        set({ permissionsMap: map, allowedModules: modules, permissionsLoaded: true }),
       hasPermission: (resource, action) => {
         const state = get();
         const user = state.user;
@@ -86,6 +93,7 @@ export const useAuthStore = create<AuthState>()(
           user: null,
           allowedModules: null,
           permissionsMap: {},
+          permissionsLoaded: false,
         }),
     }),
     {

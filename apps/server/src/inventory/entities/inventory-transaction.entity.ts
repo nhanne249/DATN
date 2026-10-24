@@ -5,6 +5,7 @@ import {
   CreateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { InventoryItem } from './inventory-item.entity';
@@ -18,6 +19,8 @@ export enum InventoryTransactionType {
 }
 
 @Entity('inventory_transactions')
+@Index(['propertyId', 'createdAt'])
+@Index(['itemId'])
 export class InventoryTransaction {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')

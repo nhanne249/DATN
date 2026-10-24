@@ -1,135 +1,92 @@
-# Turborepo starter
+# Hệ thống quản lý khách sạn (PMS)
 
-This Turborepo starter is maintained by the Turborepo core team.
+Monorepo (Turborepo + npm workspaces) gồm 3 ứng dụng:
 
-## Using this example
+| App | Công nghệ | Cổng mặc định | Vai trò |
+| --- | --- | --- | --- |
+| `apps/server` | NestJS 11, TypeORM, PostgreSQL | 3000 | REST API (`/api`), WebSocket, Swagger tại `/` |
+| `apps/web` | Next.js 16, TanStack Query, shadcn/ui | 3001 | Dashboard cho quản trị viên và nhân viên khách sạn |
+| `apps/clientpage` | Next.js 16 | 3002 | Trang giới thiệu và đặt phòng công khai của một khách sạn |
 
-Run the following command:
+`packages/*` là cấu hình dùng chung từ template Turborepo (hiện chưa app nào dùng).
+
+## Yêu cầu
+
+- Node.js ≥ 20.19
+- PostgreSQL ≥ 13
+
+## Cài đặt và chạy
 
 ```sh
-npx create-turbo@latest
+npm install
+# tạo apps/server/.env (xem bảng bên dưới)
+npm run dev          # chạy cả 3 app qua turbo
 ```
 
-## What's inside?
+Chạy riêng từng app: `npm run dev -w server` / `-w web` / `-w clientpage`.
 
-This Turborepo includes the following packages/apps:
+Ở môi trường dev, schema được TypeORM tự đồng bộ (`synchronize`). Lần đầu khởi động, server tạo
+tài khoản quản trị `admin` (mật khẩu lấy từ `ADMIN_INITIAL_PASSWORD`, mặc định `Admin123@` khi dev).
+Super admin đăng nhập với hotel slug `admin`.
 
-### Apps and Packages
+### Dữ liệu mẫu
 
-- `docs`: a [Next.js](https://nextjs.org/) app
-- `web`: another [Next.js](https://nextjs.org/) app
-- `@repo/ui`: a stub React component library shared by both `web` and `docs` applications
-- `@repo/eslint-config`: `eslint` configurations (includes `eslint-config-next` and `eslint-config-prettier`)
-- `@repo/typescript-config`: `tsconfig.json`s used throughout the monorepo
-
-Each package/app is 100% [TypeScript](https://www.typescriptlang.org/).
-
-### Utilities
-
-This Turborepo has some additional tools already setup for you:
-
-- [TypeScript](https://www.typescriptlang.org/) for static type checking
-- [ESLint](https://eslint.org/) for code linting
-- [Prettier](https://prettier.io) for code formatting
-
-### Build
-
-To build all apps and packages, run the following command:
-
-```
-cd my-turborepo
-
-# With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended)
-turbo build
-
-# Without [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation), use your package manager
-npx turbo build
-yarn dlx turbo build
-pnpm exec turbo build
+```sh
+npm run db:init -w server    # ⚠️ XOÁ TOÀN BỘ database rồi tạo lại schema + dữ liệu demo
+npm run seed:demo -w server  # thêm dữ liệu demo đầy đủ
 ```
 
-You can build a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
+`db:init` từ chối chạy khi `NODE_ENV=production` (trừ khi đặt `DB_INIT_FORCE=true`).
 
-```
-# With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended)
-turbo build --filter=docs
+## Biến môi trường
 
-# Without [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation), use your package manager
-npx turbo build --filter=docs
-yarn exec turbo build --filter=docs
-pnpm exec turbo build --filter=docs
-```
+### `apps/server/.env`
 
-### Develop
+| Biến | Bắt buộc | Ghi chú |
+| --- | --- | --- |
+| `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_NAME` | ✔ | Kết nối PostgreSQL |
+| `DB_SSL`, `DB_SSL_REJECT_UNAUTHORIZED`, `DB_SSL_CA_PATH` | | Bật SSL khi nhà cung cấp DB yêu cầu |
+| `DB_SYNCHRONIZE` | | `true`/`false`; mặc định bật khi không phải production |
+| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | ✔ | Chuỗi ngẫu nhiên ≥ 32 ký tự, hai giá trị khác nhau |
+| `JWT_ACCESS_EXPIRES`, `JWT_REFRESH_EXPIRES` | | Thời hạn token (vd. `15m`, `30d`) |
+| `CORS_ORIGINS` | | Danh sách origin cho phép, phân tách bằng dấu phẩy |
+| `COOKIE_SECURE`, `COOKIE_SAMESITE` | | Mặc định `true` / `none`; dev qua http dùng `COOKIE_SECURE=false` |
+| `TRUST_PROXY` | | Số proxy phía trước server (mặc định `1`), dùng cho rate limit theo IP |
+| `UPLOAD_DIR` | | Thư mục lưu ảnh upload (mặc định thư mục tạm của hệ điều hành) |
+| `ADMIN_INITIAL_PASSWORD` | Production | Mật khẩu cho tài khoản `admin` tạo lần đầu; production không có biến này sẽ sinh mật khẩu ngẫu nhiên và in ra log một lần |
+| `SEED_ADMIN_PASSWORD`, `SEED_ON_START`, `DB_INIT_FORCE` | | Dùng cho script seed / db-init |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL` | | Đăng nhập Google |
+| `CHANNEX_API_KEY`, `CHANNEX_SANDBOX`, `CHANNEX_WEBHOOK_SECRET`, `OTA_WEBHOOK_SECRET` | | Kết nối kênh OTA (Channex) |
+| `OTA_WEBHOOK_ALLOW_UNSIGNED` | | Chỉ đặt `true` khi cần nhận webhook không ký (không khuyến nghị) |
+| `AI_API_URL`, `AI_API_KEY`, `AI_MODEL` | | Trợ lý AI (API tương thích OpenAI) |
+| `SWAGGER_TITLE`, `SWAGGER_DESCRIPTION`, `SWAGGER_VERSION` | | Thông tin trang Swagger |
 
-To develop all apps and packages, run the following command:
+### `apps/web` và `apps/clientpage`
 
-```
-cd my-turborepo
+| Biến | Ghi chú |
+| --- | --- |
+| `NEXT_PUBLIC_API_URL` | URL của API. Bỏ trống thì gọi `/api` và Next.js proxy tới `API_PROXY_TARGET` |
+| `API_PROXY_TARGET` | Đích proxy cho `/api/*` (mặc định `http://localhost:3000`) |
+| `NEXT_PUBLIC_DEFAULT_PROPERTY_ID` | (web) khách sạn được chọn sẵn |
+| `NEXT_PUBLIC_HOTEL_SLUG` | (clientpage) slug của khách sạn hiển thị |
 
-# With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended)
-turbo dev
+## Kiểm tra
 
-# Without [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation), use your package manager
-npx turbo dev
-yarn exec turbo dev
-pnpm exec turbo dev
-```
-
-You can develop a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
-
-```
-# With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended)
-turbo dev --filter=web
-
-# Without [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation), use your package manager
-npx turbo dev --filter=web
-yarn exec turbo dev --filter=web
-pnpm exec turbo dev --filter=web
-```
-
-### Remote Caching
-
-> [!TIP]
-> Vercel Remote Cache is free for all plans. Get started today at [vercel.com](https://vercel.com/signup?/signup?utm_source=remote-cache-sdk&utm_campaign=free_remote_cache).
-
-Turborepo can use a technique known as [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching) to share cache artifacts across machines, enabling you to share build caches with your team and CI/CD pipelines.
-
-By default, Turborepo will cache locally. To enable Remote Caching you will need an account with Vercel. If you don't have an account you can [create one](https://vercel.com/signup?utm_source=turborepo-examples), then enter the following commands:
-
-```
-cd my-turborepo
-
-# With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended)
-turbo login
-
-# Without [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation), use your package manager
-npx turbo login
-yarn exec turbo login
-pnpm exec turbo login
+```sh
+npm run test -w server           # unit test (Jest)
+npx tsc --noEmit -p apps/server  # type-check
+npm run lint -w web
 ```
 
-This will authenticate the Turborepo CLI with your [Vercel account](https://vercel.com/docs/concepts/personal-accounts/overview).
+## Docker
 
-Next, you can link your Turborepo to your Remote Cache by running the following command from the root of your Turborepo:
+`Dockerfile` build cả 3 app và chạy bằng PM2 trong một container (cổng 3000–3002):
 
-```
-# With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended)
-turbo link
-
-# Without [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation), use your package manager
-npx turbo link
-yarn exec turbo link
-pnpm exec turbo link
+```sh
+docker build --build-arg NEXT_PUBLIC_API_URL=https://api.example.com -t hotel-pms .
+docker run -p 3000:3000 -p 3001:3001 -p 3002:3002 --env-file apps/server/.env \
+  -v hotel-uploads:/app/apps/server/public/uploads hotel-pms
 ```
 
-## Useful Links
-
-Learn more about the power of Turborepo:
-
-- [Tasks](https://turborepo.dev/docs/crafting-your-repository/running-tasks)
-- [Caching](https://turborepo.dev/docs/crafting-your-repository/caching)
-- [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching)
-- [Filtering](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters)
-- [Configuration Options](https://turborepo.dev/docs/reference/configuration)
-- [CLI Usage](https://turborepo.dev/docs/reference/command-line-reference)
+Container chạy với `NODE_ENV=production` và `DB_SYNCHRONIZE=true` (dự án chưa có migration).
+Cần mount volume cho thư mục upload, nếu không ảnh sẽ mất mỗi lần deploy lại.

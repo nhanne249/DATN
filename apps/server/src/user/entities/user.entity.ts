@@ -33,13 +33,13 @@ export class User {
   @Column({ type: 'varchar', length: 100 })
   name: string;
 
-  @Column({ nullable: true })
+  @Column({ nullable: true, select: false })
   password: string; // hashed password (bcrypt)
 
   @Column({ type: 'enum', enum: ROLE, default: ROLE.CUSTOMER })
   role: ROLE;
 
-  @Column({ type: 'text', nullable: true })
+  @Column({ type: 'text', nullable: true, select: false })
   hashedRefreshToken?: string | null;
 
   // Google OAuth fields
@@ -63,11 +63,19 @@ export class User {
   @Column({ type: 'timestamp', nullable: true })
   lockedAt?: Date | null;
 
+  // Temporary lock after repeated failed logins; isLocked is reserved for manual/admin locks
+  @Column({ type: 'timestamp', nullable: true })
+  lockedUntil?: Date | null;
+
+  // Why isLocked was set (e.g. 'property_suspended'), so restoring a property only unlocks its own locks
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  lockReason?: string | null;
+
   // 2FA fields
   @Column({ type: 'boolean', default: false })
   twoFactorEnabled: boolean;
 
-  @Column({ type: 'text', nullable: true })
+  @Column({ type: 'text', nullable: true, select: false })
   twoFactorSecret?: string | null;
 
   @OneToMany(() => UserPasswordHistory, (history) => history.user)

@@ -5,12 +5,14 @@ import {
   CreateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Property } from '../../property/entities/property.entity';
 import { TaskType } from './task.entity';
 
 @Entity('task_templates')
+@Index(['propertyId'])
 export class TaskTemplate {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')

@@ -9,6 +9,7 @@ import { AuthAction } from './entities/auth-action.entity';
 import { AuthRolePermission } from './entities/auth-role-permission.entity';
 import { AuthUserRole } from './entities/auth-user-role.entity';
 import { ROLE } from '../user/enum/role';
+import { UserPayload } from '../common/interfaces/request-with-user.interface';
 import {
   HOTEL_PERMISSION_CATALOG,
   DEFAULT_POLICY_SEEDS,
@@ -202,22 +203,28 @@ export class PermissionService implements OnModuleInit {
     const codes = new Set<string>();
     codes.add(jwtRole);
 
+    const user = await this.userRepo.findOne({
+      where: { id: userId },
+      select: ['id', 'propertyId', 'customRoleId'],
+    });
+    // Property-scoped roles only count inside their own property
+    const inUserScope = (role: AuthRole) => !role.propertyId || role.propertyId === user?.propertyId;
+
     // Load from auth_user_roles junction table
     const userRoles = await this.authUserRoleRepo.find({
       where: { userId, isActive: true },
       relations: ['role'],
     });
     for (const ur of userRoles) {
-      if (ur.role && ur.role.isActive) {
+      if (ur.role && ur.role.isActive && inUserScope(ur.role)) {
         codes.add(ur.role.code);
       }
     }
 
     // Load custom role assigned directly on user
-    const user = await this.userRepo.findOne({ where: { id: userId } });
-    if (user?.customRoleId) {
+    if (user?.customRoleId && user.propertyId) {
       const customRole = await this.authRoleRepo.findOne({
-        where: { code: `custom_${user.customRoleId}`, isActive: true },
+        where: { code: `custom_${user.customRoleId}`, isActive: true, propertyId: user.propertyId },
       });
       if (customRole) {
         codes.add(customRole.code);
@@ -225,6 +232,87 @@ export class PermissionService implements OnModuleInit {
     }
 
     return Array.from(codes);
+  }
+
+  async getUserPermissionSet(userId: string, role: string): Promise<Set<string>> {
+    const roleCodes = await this.getEffectiveRoleCodes(userId, role);
+    const permissions = await this.getPermissionsForRoles(roleCodes);
+    const set = new Set<string>();
+    for (const p of permissions) {
+      for (const action of p.actions) set.add(`${p.resourceKey}:${action}`);
+    }
+    return set;
+  }
+
+  // ── Guards against privilege escalation inside a property ────────────────
+
+  /** The property owner is the first internal user created for the property (the registrant). */
+  async findPropertyOwnerId(propertyId: string | null | undefined): Promise<string | null> {
+    if (!propertyId) return null;
+    const owner = await this.userRepo.findOne({
+      where: { propertyId, role: ROLE.INTERNAL_USER },
+      order: { createdAt: 'ASC' },
+      select: ['id'],
+    });
+    return owner?.id ?? null;
+  }
+
+  async assertCustomRoleInProperty(customRoleId: string, propertyId: string) {
+    const customRole = await this.customRoleRepo.findOne({ where: { id: customRoleId, propertyId } });
+    if (!customRole) throw new NotFoundException('Custom role not found');
+    return customRole;
+  }
+
+  /** Changing someone's role needs the same permission as the role-assignment endpoint. */
+  async assertCanAssignRoles(actor: UserPayload) {
+    if (actor.role === ROLE.ADMIN) return;
+    const allowed = await this.hasPermission({
+      userId: actor.id,
+      jwtRole: actor.role,
+      resourceKey: 'entity.permission',
+      actionCode: 'manage',
+    });
+    if (!allowed) {
+      throw new ForbiddenException(
+        'Bạn không có quyền thay đổi vai trò của nhân viên (entity.permission:manage)',
+      );
+    }
+  }
+
+  /**
+   * Sensitive changes (password, role, lock, delete) on another account are only allowed when the
+   * target doesn't out-rank the actor: the owner can only be changed by a system admin, and an actor
+   * without entity.permission:manage can't touch accounts holding permissions they don't have.
+   */
+  async assertCanManageUser(
+    actor: UserPayload,
+    target: { id: string; role: ROLE; propertyId: string | null },
+  ) {
+    if (actor.role === ROLE.ADMIN || actor.id === target.id) return;
+
+    const ownerId = await this.findPropertyOwnerId(target.propertyId);
+    if (target.id === ownerId) {
+      throw new ForbiddenException('Không thể thay đổi tài khoản chủ khách sạn');
+    }
+    if (actor.id === ownerId) return;
+
+    const canManagePermissions = await this.hasPermission({
+      userId: actor.id,
+      jwtRole: actor.role,
+      resourceKey: 'entity.permission',
+      actionCode: 'manage',
+    });
+    if (canManagePermissions) return;
+
+    const [actorPermissions, targetPermissions] = await Promise.all([
+      this.getUserPermissionSet(actor.id, actor.role),
+      this.getUserPermissionSet(target.id, target.role),
+    ]);
+    for (const permission of targetPermissions) {
+      if (!actorPermissions.has(permission)) {
+        throw new ForbiddenException('Bạn không thể thay đổi tài khoản có quyền cao hơn mình');
+      }
+    }
   }
 
   async getPermissionsForRoles(roleCodes: string[]) {
@@ -466,7 +554,26 @@ export class PermissionService implements OnModuleInit {
     name: string,
     description: string | null,
     permissionsOrModules: { resourceKey: string; actions: string[] }[] | string[],
+    actor?: UserPayload,
   ) {
+    let permissions: { resourceKey: string; actions: string[] }[] = [];
+    let modules: string[] = [];
+
+    if (permissionsOrModules.length > 0 && typeof permissionsOrModules[0] === 'string') {
+      modules = permissionsOrModules as string[];
+      permissions = this.mapModulesToPermissions(modules);
+      if (actor) permissions = await this.clipToGrantablePermissions(actor, propertyId, permissions);
+    } else {
+      permissions = permissionsOrModules as { resourceKey: string; actions: string[] }[];
+      // Derive modules for response
+      modules = permissions
+        .filter((p) => p.resourceKey.startsWith('page.') && p.resourceKey !== 'page.dashboard' && p.actions.includes('view'))
+        .map((p) => p.resourceKey.replace('page.', ''));
+    }
+
+    // Internal callers (property registration, seeds) pass no actor
+    if (actor) await this.assertCanSetRolePermissions(actor, propertyId, permissions);
+
     const customRole = this.customRoleRepo.create({ propertyId, name, description: description ?? null });
     const saved = await this.customRoleRepo.save(customRole);
 
@@ -480,20 +587,6 @@ export class PermissionService implements OnModuleInit {
       isActive: true,
     });
     await this.authRoleRepo.save(authRole);
-
-    let permissions: { resourceKey: string; actions: string[] }[] = [];
-    let modules: string[] = [];
-
-    if (permissionsOrModules.length > 0 && typeof permissionsOrModules[0] === 'string') {
-      modules = permissionsOrModules as string[];
-      permissions = this.mapModulesToPermissions(modules);
-    } else {
-      permissions = permissionsOrModules as { resourceKey: string; actions: string[] }[];
-      // Derive modules for response
-      modules = permissions
-        .filter((p) => p.resourceKey.startsWith('page.') && p.resourceKey !== 'page.dashboard' && p.actions.includes('view'))
-        .map((p) => p.resourceKey.replace('page.', ''));
-    }
 
     // Seed permissions for this custom role
     await this.setRolePermissions(roleCode, permissions);
@@ -510,9 +603,21 @@ export class PermissionService implements OnModuleInit {
       permissions?: { resourceKey: string; actions: string[] }[];
       modules?: string[];
     },
+    actor?: UserPayload,
   ) {
     const customRole = await this.customRoleRepo.findOne({ where: { id, propertyId } });
     if (!customRole) throw new NotFoundException('Custom role not found');
+
+    let nextPermissions =
+      data.modules !== undefined
+        ? this.mapModulesToPermissions(data.modules)
+        : data.permissions;
+    if (actor && data.modules !== undefined && nextPermissions) {
+      nextPermissions = await this.clipToGrantablePermissions(actor, propertyId, nextPermissions, id);
+    }
+    if (actor && nextPermissions !== undefined) {
+      await this.assertCanSetRolePermissions(actor, propertyId, nextPermissions, id);
+    }
 
     if (data.name !== undefined) customRole.name = data.name;
     if (data.description !== undefined) customRole.description = data.description ?? null;
@@ -525,11 +630,8 @@ export class PermissionService implements OnModuleInit {
       await this.authRoleRepo.save(authRole);
     }
 
-    if (data.modules !== undefined) {
-      const permissions = this.mapModulesToPermissions(data.modules);
-      await this.setRolePermissions(roleCode, permissions);
-    } else if (data.permissions !== undefined) {
-      await this.setRolePermissions(roleCode, data.permissions);
+    if (nextPermissions !== undefined) {
+      await this.setRolePermissions(roleCode, nextPermissions);
     }
 
     const modules = data.modules ?? (await this.getModulesForCustomRole(roleCode));
@@ -560,6 +662,101 @@ export class PermissionService implements OnModuleInit {
 
     const roleCode = `custom_${id}`;
     return this.getPermissionsForRoles([roleCode]);
+  }
+
+  /**
+   * A system admin or the property owner may set any permissions. Anyone else may only grant
+   * permissions they currently hold, and may not change the permissions of their own role.
+   */
+  private async assertCanSetRolePermissions(
+    actor: UserPayload,
+    propertyId: string,
+    nextPermissions: { resourceKey: string; actions: string[] }[],
+    existingRoleId?: string,
+  ) {
+    if (actor.role === ROLE.ADMIN) return;
+    if (actor.id === (await this.findPropertyOwnerId(propertyId))) return;
+
+    const next = await this.resolveEffectivePermissionKeys(nextPermissions);
+    const current = new Set<string>();
+    if (existingRoleId) {
+      for (const p of await this.getPermissionsForRoles([`custom_${existingRoleId}`])) {
+        for (const action of p.actions) current.add(`${p.resourceKey}:${action}`);
+      }
+    }
+    const added = [...next].filter((key) => !current.has(key));
+    const removed = [...current].filter((key) => !next.has(key));
+    // The UI resends the full module list on every save: unchanged permissions aren't an edit
+    if (added.length === 0 && removed.length === 0) return;
+
+    if (existingRoleId) {
+      const self = await this.userRepo.findOne({
+        where: { id: actor.id },
+        select: ['id', 'customRoleId'],
+      });
+      if (self?.customRoleId === existingRoleId) {
+        throw new ForbiddenException('Bạn không thể sửa quyền của vai trò đang được gán cho chính mình');
+      }
+    }
+
+    const held = await this.getUserPermissionSet(actor.id, actor.role);
+    const missing = added.filter((key) => !held.has(key));
+    if (missing.length > 0) {
+      throw new ForbiddenException(
+        `Bạn chỉ có thể cấp những quyền mà bạn đang có. Quyền còn thiếu: ${missing.join(', ')}`,
+      );
+    }
+  }
+
+  /**
+   * A module grants every action on its resources (export included). For restricted actors, keep
+   * only actions they hold themselves (or that the role already had), so picking a module grants
+   * "as much as I can" instead of failing; explicit permission lists are still checked strictly.
+   */
+  private async clipToGrantablePermissions(
+    actor: UserPayload,
+    propertyId: string,
+    permissions: { resourceKey: string; actions: string[] }[],
+    existingRoleId?: string,
+  ): Promise<{ resourceKey: string; actions: string[] }[]> {
+    if (actor.role === ROLE.ADMIN) return permissions;
+    if (actor.id === (await this.findPropertyOwnerId(propertyId))) return permissions;
+
+    const grantable = new Set(await this.getUserPermissionSet(actor.id, actor.role));
+    if (existingRoleId) {
+      for (const p of await this.getPermissionsForRoles([`custom_${existingRoleId}`])) {
+        for (const action of p.actions) grantable.add(`${p.resourceKey}:${action}`);
+      }
+    }
+    return permissions
+      .map((p) => ({
+        resourceKey: p.resourceKey,
+        actions: p.actions.filter((action) => grantable.has(`${p.resourceKey}:${action}`)),
+      }))
+      .filter((p) => p.actions.length > 0);
+  }
+
+  /** resource:action keys that would actually take effect (unknown/inactive entries are ignored). */
+  private async resolveEffectivePermissionKeys(
+    permissions: { resourceKey: string; actions: string[] }[],
+  ): Promise<Set<string>> {
+    const keys = new Set<string>();
+    const resourceKeys = [...new Set(permissions.map((p) => p.resourceKey))];
+    if (resourceKeys.length === 0) return keys;
+
+    const [resources, actions] = await Promise.all([
+      this.authResourceRepo.find({ where: { key: In(resourceKeys), isActive: true }, select: ['id', 'key'] }),
+      this.authActionRepo.find({ where: { isActive: true }, select: ['id', 'code'] }),
+    ]);
+    const knownResources = new Set(resources.map((r) => r.key));
+    const knownActions = new Set(actions.map((a) => a.code));
+    for (const p of permissions) {
+      if (!knownResources.has(p.resourceKey)) continue;
+      for (const action of p.actions) {
+        if (knownActions.has(action)) keys.add(`${p.resourceKey}:${action}`);
+      }
+    }
+    return keys;
   }
 
   // ── Module to Permission Translation Helpers ─────────────────────────────
@@ -650,11 +847,25 @@ export class PermissionService implements OnModuleInit {
   /**
    * Assign a custom role to a user (sets customRoleId on User entity).
    */
-  async assignCustomRoleToUser(userId: string, customRoleId: string | null, propertyId: string) {
-    if (customRoleId !== null) {
-      const customRole = await this.customRoleRepo.findOne({ where: { id: customRoleId, propertyId } });
-      if (!customRole) throw new NotFoundException('Custom role not found');
+  async assignCustomRoleToUser(
+    actor: UserPayload,
+    userId: string,
+    customRoleId: string | null,
+    propertyId: string,
+  ) {
+    const target = await this.userRepo.findOne({
+      where: { id: userId, propertyId, role: ROLE.INTERNAL_USER },
+      select: ['id', 'role', 'propertyId', 'customRoleId'],
+    });
+    if (!target) throw new NotFoundException('User not found');
+    if (target.id === actor.id) {
+      throw new ForbiddenException('Bạn không thể tự thay đổi vai trò của mình');
     }
+    if (customRoleId !== null) {
+      await this.assertCustomRoleInProperty(customRoleId, propertyId);
+    }
+    await this.assertCanAssignRoles(actor);
+    await this.assertCanManageUser(actor, target);
     await this.userRepo.update({ id: userId, propertyId }, { customRoleId });
     return { success: true };
   }

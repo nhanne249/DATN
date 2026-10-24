@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { format } from 'date-fns';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -25,7 +26,7 @@ export default function ChannelListPage() {
   const rows = channels.map((channel) => [
     channel.name,
     channel.isActive ? 'Đã kết nối' : 'Ngắt kết nối',
-    channel.lastSyncAt ? new Date(channel.lastSyncAt).toISOString().slice(11, 16) : '—',
+    channel.lastSyncAt ? format(new Date(channel.lastSyncAt), 'HH:mm dd/MM') : '—',
     <Badge
       key={channel.id}
       className={channel.isActive ? 'bg-emerald-600/20 text-emerald-700' : 'bg-red-600/20 text-red-300'}

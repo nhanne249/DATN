@@ -7,11 +7,13 @@ import {
   ManyToOne,
   JoinColumn,
   OneToMany,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Property } from '../../property/entities/property.entity';
 
 @Entity('inventory_items')
+@Index(['propertyId'])
 export class InventoryItem {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')

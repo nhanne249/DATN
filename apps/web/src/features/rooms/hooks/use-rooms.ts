@@ -25,6 +25,7 @@ export const useRoomMutation = (propertyId: string) => {
     mutationFn: (data: Partial<Room>) => roomService.createRoom(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rooms', propertyId] });
+      queryClient.invalidateQueries({ queryKey: ['roomTypes', propertyId] });
       toast.success('Đã thêm phòng thành công!');
     },
     onError: (error: any) => {
@@ -37,6 +38,7 @@ export const useRoomMutation = (propertyId: string) => {
       roomService.updateRoom(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rooms', propertyId] });
+      queryClient.invalidateQueries({ queryKey: ['roomTypes', propertyId] });
       toast.success('Đã cập nhật phòng thành công!');
     },
     onError: (error: any) => {
@@ -48,6 +50,7 @@ export const useRoomMutation = (propertyId: string) => {
     mutationFn: (id: string) => roomService.deleteRoom(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rooms', propertyId] });
+      queryClient.invalidateQueries({ queryKey: ['roomTypes', propertyId] });
       toast.success('Đã xóa phòng thành công!');
     },
     onError: (error: any) => {
@@ -72,6 +75,7 @@ export const useRoomTypeMutation = (propertyId: string) => {
     mutationFn: (data: Partial<RoomType>) => roomService.createRoomType(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['roomTypes', propertyId] });
+      queryClient.invalidateQueries({ queryKey: ['rooms', propertyId] });
       toast.success('Đã thêm loại phòng thành công!');
     },
     onError: (error: any) => {
@@ -84,6 +88,7 @@ export const useRoomTypeMutation = (propertyId: string) => {
       roomService.updateRoomType(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['roomTypes', propertyId] });
+      queryClient.invalidateQueries({ queryKey: ['rooms', propertyId] });
       toast.success('Đã cập nhật loại phòng thành công!');
     },
     onError: (error: any) => {
@@ -95,6 +100,7 @@ export const useRoomTypeMutation = (propertyId: string) => {
     mutationFn: (id: string) => roomService.deleteRoomType(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['roomTypes', propertyId] });
+      queryClient.invalidateQueries({ queryKey: ['rooms', propertyId] });
       toast.success('Đã xóa loại phòng thành công!');
     },
     onError: (error: any) => {

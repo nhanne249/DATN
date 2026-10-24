@@ -1,19 +1,17 @@
 'use client';
-import { useState, useEffect } from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
 import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
-import {
-    Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-} from '@/components/ui/select';
 import { toast } from 'sonner';
 import { Plus, RefreshCw, ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
 import { useAuthStore } from '@/store/use-auth-store';
 import axiosInstance from '@/lib/axios';
+import { sumBy, toNumber } from '@/lib/format';
 import { format } from 'date-fns';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -42,8 +40,6 @@ export default function LaundryPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || '';
 
-    const [orders, setOrders] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
     const [filterStatus, setFilterStatus] = useState('');
     const [expandedId, setExpandedId] = useState<string | null>(null);
 
@@ -52,21 +48,23 @@ export default function LaundryPage() {
     const [form, setForm] = useState({ guestName: '', roomNumber: '', notes: '' });
     const [orderItems, setOrderItems] = useState([{ description: '', quantity: '1', pricePerUnit: '0', notes: '' }]);
 
-    useEffect(() => {
-        if (!propertyId) return;
-        fetchOrders();
-    }, [propertyId, filterStatus]);
-
-    const fetchOrders = async () => {
-        setLoading(true);
-        try {
-            const params: any = { propertyId };
-            if (filterStatus) params.status = filterStatus;
-            const res = await axiosInstance.get('/laundry', { params });
-            setOrders(Array.isArray(res.data) ? res.data : res.data?.data || []);
-        } catch { toast.error('Không thể tải đơn giặt ủi'); }
-        finally { setLoading(false); }
-    };
+    const { data: orders = [], isLoading: loading, refetch } = useQuery({
+        queryKey: ['laundry', propertyId, filterStatus],
+        queryFn: async () => {
+            try {
+                const params: Record<string, string> = { propertyId };
+                if (filterStatus) params.status = filterStatus;
+                const res = await axiosInstance.get('/laundry', { params });
+                const data: unknown = res.data;
+                return (Array.isArray(data) ? data : (data as { data?: unknown[] } | null)?.data || []) as any[];
+            } catch (error) {
+                toast.error('Không thể tải đơn giặt ủi');
+                throw error;
+            }
+        },
+        enabled: !!propertyId,
+    });
+    const fetchOrders = () => { void refetch(); };
 
     const createOrder = async () => {
         if (!form.guestName) { toast.error('Nhập tên khách'); return; }
@@ -114,7 +112,8 @@ export default function LaundryPage() {
     const updateItem = (idx: number, field: string, value: string) =>
         setOrderItems(prev => prev.map((item, i) => i === idx ? { ...item, [field]: value } : item));
 
-    const totalAmount = (order: any) => order.totalAmount || order.items?.reduce((s: number, i: any) => s + i.quantity * i.pricePerUnit, 0) || 0;
+    const totalAmount = (order: any) =>
+        toNumber(order.totalAmount) || sumBy(order.items as { quantity?: unknown; pricePerUnit?: unknown }[] | undefined, (i) => toNumber(i.quantity) * toNumber(i.pricePerUnit));
 
     return (
         <div className="p-6 space-y-6">

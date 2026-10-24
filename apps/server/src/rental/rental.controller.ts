@@ -58,8 +58,17 @@ export class RentalController {
   @AuditLog('UPDATE_VEHICLE')
   @ApiOperation({ summary: 'Update vehicle information' })
   @RequirePermission('entity.rental', 'update')
-  updateVehicle(@Param('id') id: string, @Body() dto: UpdateVehicleDto) {
-    return this.rentalService.updateVehicle(id, dto);
+  updateVehicle(
+    @Param('id') id: string,
+    @Body() dto: UpdateVehicleDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
+  ) {
+    return this.rentalService.updateVehicle(
+      id,
+      dto,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 
   @Get('rentals')
@@ -81,23 +90,40 @@ export class RentalController {
   @AuditLog('RENTAL_PICKUP')
   @ApiOperation({ summary: 'Record vehicle pickup' })
   @RequirePermission('entity.rental', 'update')
-  recordPickup(@Param('id') id: string) {
-    return this.rentalService.recordPickup(id);
+  recordPickup(
+    @Param('id') id: string,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
+  ) {
+    return this.rentalService.recordPickup(id, queryPropertyId || bodyPropertyId);
   }
 
   @Put('rentals/:id/return')
   @AuditLog('RENTAL_RETURN')
   @ApiOperation({ summary: 'Record vehicle return' })
   @RequirePermission('entity.rental', 'update')
-  recordReturn(@Param('id') id: string) {
-    return this.rentalService.recordReturn(id);
+  recordReturn(
+    @Param('id') id: string,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
+  ) {
+    return this.rentalService.recordReturn(id, queryPropertyId || bodyPropertyId);
   }
 
   @Patch('rentals/:id/status')
   @AuditLog('UPDATE_RENTAL_STATUS')
   @ApiOperation({ summary: 'Update rental status' })
   @RequirePermission('entity.rental', 'update')
-  updateStatus(@Param('id') id: string, @Body() dto: UpdateRentalStatusDto) {
-    return this.rentalService.updateStatus(id, dto.status);
+  updateStatus(
+    @Param('id') id: string,
+    @Body() dto: UpdateRentalStatusDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
+  ) {
+    return this.rentalService.updateStatus(
+      id,
+      dto.status,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 }

@@ -6,11 +6,13 @@ import {
   UpdateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { Property } from '../../property/entities/property.entity';
 import { EmailTemplate } from './email-template.entity';
 
 @Entity('automation_flows')
+@Index(['propertyId', 'triggerEvent'])
 export class AutomationFlow {
   @PrimaryGeneratedColumn('uuid')
   id: string;

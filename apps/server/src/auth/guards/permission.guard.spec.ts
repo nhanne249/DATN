@@ -14,7 +14,7 @@ describe('PermissionGuard', () => {
         permissionService = {
             hasPermission: jest.fn(),
         } as any;
-        guard = new PermissionGuard(reflector, permissionService as PermissionService);
+        guard = new PermissionGuard(reflector, permissionService as unknown as PermissionService);
     });
 
     it('allows admin users without checking permissions', async () => {

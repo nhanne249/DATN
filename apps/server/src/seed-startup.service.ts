@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { DataSource, In } from 'typeorm';
 import { Property } from './property/entities/property.entity';
@@ -226,7 +227,7 @@ export class SeedService implements OnApplicationBootstrap {
             const rate = roomTypeRates[room.roomType?.id] || 1000000;
             const totalAmount = rate * nights;
             const status = dayOffset < -1 ? BookingStatus.CHECKED_OUT : dayOffset <= 0 ? BookingStatus.CHECKED_IN : BookingStatus.CONFIRMED;
-            const booking = await bookingRepo.save(bookingRepo.create({ bookingCode: 'BK' + Date.now().toString().slice(-6) + Math.random().toString(36).slice(2, 5).toUpperCase(), guestId: guest.id, propertyId: pid, checkIn, checkOut, totalAmount, status, source: rnd(['Walk-in', 'Điện thoại', 'Website', 'Booking.com', 'Agoda']) }));
+            const booking = await bookingRepo.save(bookingRepo.create({ bookingCode: 'BK-' + randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase(), guestId: guest.id, propertyId: pid, checkIn, checkOut, totalAmount, status, source: rnd(['Walk-in', 'Điện thoại', 'Website', 'Booking.com', 'Agoda']) }));
             await bookingRoomRepo.save(bookingRoomRepo.create({ bookingId: booking.id, roomId: room.id, priceAtBooking: rate }));
             if (status === BookingStatus.CHECKED_OUT) {
                 await paymentRepo.save(paymentRepo.create({ bookingId: booking.id, propertyId: pid, amount: totalAmount + Math.floor(Math.random() * 200000), method: rnd([PaymentMethod.CASH, PaymentMethod.TRANSFER, PaymentMethod.CREDIT_CARD]), status: PaymentStatus.COMPLETED, notes: 'Thanh toán khi trả phòng' }));

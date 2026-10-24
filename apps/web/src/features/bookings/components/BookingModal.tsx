@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useMemo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,6 +28,10 @@ import {
 import { format } from 'date-fns';
 import axiosInstance from '@/lib/axios';
 import { useBookingMutation } from '../hooks/use-bookings';
+import { useGuests } from '@/features/guest/hooks/use-guests';
+import { useRoomTypes } from '@/features/rooms/hooks/use-rooms';
+import { toNumber, formatMoney } from '@/lib/format';
+import { getErrorMessage } from '@/lib/errors';
 import { toast } from 'sonner';
 import { useAuthStore } from '@/store/use-auth-store';
 
@@ -45,6 +50,8 @@ interface BookingModalProps {
   initialData?: BookingModalInitialData | null;
 }
 
+const MAX_GUEST_OPTIONS = 50;
+
 const defaultForm = () => ({
   guestId: '',
   newGuestName: '',
@@ -53,7 +60,8 @@ const defaultForm = () => ({
   source: 'walk-in',
   roomId: '',
   roomName: '',
-  roomPrice: 0,
+  /** null = use the selected room type's base price */
+  roomPrice: null as number | null,
   checkIn: '',
   checkOut: '',
   adults: 1,
@@ -62,44 +70,52 @@ const defaultForm = () => ({
   paidAmount: 0,
 });
 
+const buildForm = (initialData?: BookingModalInitialData | null) => {
+  const f = defaultForm();
+  if (initialData?.roomId) {
+    f.roomId = initialData.roomId;
+    f.roomName = initialData.roomName ?? '';
+  }
+  if (initialData?.checkIn) f.checkIn = format(initialData.checkIn, "yyyy-MM-dd'T'14:00");
+  if (initialData?.checkOut) f.checkOut = format(initialData.checkOut, "yyyy-MM-dd'T'12:00");
+  return f;
+};
+
+/** Lower-case and strip Vietnamese diacritics so "nguyen" matches "Nguyễn". */
+const normalizeSearch = (value: string) =>
+  value
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
+
 export function BookingModal({ isOpen, onClose, onSuccess, initialData }: BookingModalProps) {
   const { activePropertyId } = useAuthStore();
   const propertyId = activePropertyId || '';
+  const queryClient = useQueryClient();
   const { createBooking, addPayment } = useBookingMutation();
+  const { data: guestsData } = useGuests(isOpen ? propertyId : '');
+  const { data: roomTypesData } = useRoomTypes(propertyId);
+  const guests = useMemo(() => (Array.isArray(guestsData) ? guestsData : []), [guestsData]);
+  const roomTypes = useMemo<any[]>(() => (Array.isArray(roomTypesData) ? roomTypesData : []), [roomTypesData]);
 
   const [loading, setLoading] = useState(false);
-  const [guests, setGuests] = useState<any[]>([]);
-  const [roomTypes, setRoomTypes] = useState<any[]>([]);
-  const [form, setForm] = useState(defaultForm());
+  const [form, setForm] = useState(() => buildForm(initialData));
   const [isConfirming, setIsConfirming] = useState(false);
+  const [guestSearch, setGuestSearch] = useState('');
 
-  // Reset + pre-fill whenever modal opens
-  useEffect(() => {
-    if (!isOpen) return;
-    const f = defaultForm();
-    if (initialData?.roomId) {
-      f.roomId = initialData.roomId;
-      f.roomName = initialData.roomName ?? '';
+  // Reset + pre-fill whenever the modal opens (adjust state during render instead of in an effect)
+  const [wasOpen, setWasOpen] = useState(isOpen);
+  if (isOpen !== wasOpen) {
+    setWasOpen(isOpen);
+    if (isOpen) {
+      setForm(buildForm(initialData));
+      setIsConfirming(false);
+      setGuestSearch('');
     }
-    if (initialData?.checkIn) f.checkIn = format(initialData.checkIn, "yyyy-MM-dd'T'14:00");
-    if (initialData?.checkOut) f.checkOut = format(initialData.checkOut, "yyyy-MM-dd'T'12:00");
-    setForm(f);
-    setIsConfirming(false);
-  }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Fetch guests + room types when open
-  useEffect(() => {
-    if (!isOpen || !propertyId) return;
-    Promise.all([
-      axiosInstance.get('/guests', { params: { propertyId, limit: 100 } }),
-      axiosInstance.get('/rooms/types', { params: { propertyId } }),
-    ])
-      .then(([gRes, rRes]) => {
-        setGuests(Array.isArray(gRes.data) ? gRes.data : gRes.data?.data ?? []);
-        setRoomTypes(Array.isArray(rRes.data) ? rRes.data : []);
-      })
-      .catch(() => {});
-  }, [isOpen, propertyId]);
+  }
 
   const allRooms = useMemo(
     () =>
@@ -108,18 +124,30 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
           ...r,
           typeName: t.name,
           typeId: t.id,
-          basePrice: t.basePrice ?? 0,
+          // decimals may arrive as strings — priceAtBooking must be a number
+          basePrice: toNumber(t.basePrice),
         })),
       ),
     [roomTypes],
   );
 
-  // Auto-fill price when pre-filled roomId is present and rooms have loaded
-  useEffect(() => {
-    if (!form.roomId || form.roomPrice > 0 || allRooms.length === 0) return;
-    const room = allRooms.find((r) => r.id === form.roomId);
-    if (room && room.basePrice > 0) setForm((f) => ({ ...f, roomPrice: room.basePrice }));
-  }, [allRooms, form.roomId, form.roomPrice]);
+  const selectedRoom = allRooms.find((r) => r.id === form.roomId);
+  const roomPrice = toNumber(form.roomPrice ?? selectedRoom?.basePrice ?? 0);
+  // server accepts at most 2 decimals for payments
+  const paidAmount = Math.round(toNumber(form.paidAmount) * 100) / 100;
+
+  // The guest list endpoint has no paging/search, so filter client-side.
+  const filteredGuests = useMemo(() => {
+    const q = normalizeSearch(guestSearch);
+    const matches = q
+      ? guests.filter((g) => normalizeSearch(`${g.name || ''} ${g.phone || ''} ${g.email || ''}`).includes(q))
+      : guests;
+    const limited = matches.slice(0, MAX_GUEST_OPTIONS);
+    // keep the selected guest visible so the Select can render its label
+    const selected = guests.find((g) => g.id === form.guestId);
+    if (selected && !limited.some((g) => g.id === selected.id)) limited.unshift(selected);
+    return { list: limited, total: matches.length };
+  }, [guests, guestSearch, form.guestId]);
 
   const nights = useMemo(() => {
     if (!form.checkIn || !form.checkOut) return 1;
@@ -129,7 +157,7 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
     return Math.max(1, diff);
   }, [form.checkIn, form.checkOut]);
 
-  const totalAmount = nights * form.roomPrice;
+  const totalAmount = nights * roomPrice;
 
   const set = <K extends keyof ReturnType<typeof defaultForm>>(
     key: K,
@@ -143,7 +171,7 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
       ...f,
       roomId,
       roomName: `${room.typeName} - Phòng ${room.roomNumber}`,
-      roomPrice: room.basePrice,
+      roomPrice: null, // use the newly selected room's base price
     }));
   };
 
@@ -154,7 +182,9 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
     if (new Date(form.checkIn) >= new Date(form.checkOut)) { toast.error('Ngày trả phòng phải sau ngày nhận phòng'); return false; }
     if (!form.isNewGuest && !form.guestId) { toast.error('Vui lòng chọn hoặc tạo khách hàng'); return false; }
     if (form.isNewGuest && !form.newGuestName.trim()) { toast.error('Vui lòng nhập tên khách hàng'); return false; }
-    if (!form.roomPrice || form.roomPrice <= 0) { toast.error('Vui lòng nhập giá phòng/đêm'); return false; }
+    if (!roomPrice || roomPrice <= 0) { toast.error('Vui lòng nhập giá phòng/đêm'); return false; }
+    if (paidAmount < 0) { toast.error('Số tiền cọc không hợp lệ'); return false; }
+    if (paidAmount > totalAmount) { toast.error('Tiền cọc không được vượt quá tổng tiền'); return false; }
     return true;
   };
 
@@ -172,8 +202,9 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
             propertyId,
           });
           finalGuestId = res.data?.id;
-        } catch (gErr: any) {
-          toast.error(gErr?.message ?? 'Không thể tạo khách hàng');
+          queryClient.invalidateQueries({ queryKey: ['guests', propertyId] });
+        } catch (gErr: unknown) {
+          toast.error(getErrorMessage(gErr, 'Không thể tạo khách hàng'));
           return;
         }
       }
@@ -186,19 +217,19 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
         source: form.source,
         checkIn: new Date(form.checkIn).toISOString(),
         checkOut: new Date(form.checkOut).toISOString(),
-        adults: form.adults,
-        children: form.children,
+        adults: Number(form.adults) || 1,
+        children: Number(form.children) || 0,
         notes: form.notes.trim() || undefined,
-        rooms: [{ roomId: form.roomId, priceAtBooking: form.roomPrice }],
+        rooms: [{ roomId: form.roomId, priceAtBooking: roomPrice }],
       });
 
       // ── Step 3: optional deposit payment ─────────────────────────────────
       const bookingId = bookRes?.data?.id ?? bookRes?.id;
-      if (form.paidAmount > 0 && bookingId) {
+      if (paidAmount > 0 && bookingId) {
         try {
           await addPayment({
             bookingId,
-            data: { amount: form.paidAmount, paymentMethod: 'CASH', notes: 'Đặt cọc / Thu trước' },
+            data: { amount: paidAmount, paymentMethod: 'CASH', notes: 'Đặt cọc / Thu trước' },
           });
         } catch {
           toast.error('Đặt phòng thành công nhưng không ghi được tiền cọc');
@@ -260,24 +291,43 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
                   />
                 </div>
               ) : (
-                <Select value={form.guestId} onValueChange={(v) => set('guestId', v)}>
-                  <SelectTrigger className="bg-gray-50 border-gray-200">
-                    <SelectValue placeholder="Chọn khách hàng..." />
-                  </SelectTrigger>
-                  <SelectContent className="bg-white border-gray-200 text-gray-800">
-                    {guests.length === 0 ? (
-                      <div className="py-3 text-center text-sm text-gray-400">
-                        Chưa có khách. Bấm &ldquo;+ Khách mới&rdquo; để tạo.
-                      </div>
-                    ) : (
-                      guests.map((g) => (
-                        <SelectItem key={g.id} value={g.id}>
-                          {g.name}{g.phone ? ` — ${g.phone}` : ''}
-                        </SelectItem>
-                      ))
-                    )}
-                  </SelectContent>
-                </Select>
+                <div className="space-y-2">
+                  <Input
+                    placeholder="Tìm theo tên, SĐT, email..."
+                    value={guestSearch}
+                    onChange={(e) => setGuestSearch(e.target.value)}
+                    className="bg-gray-50 border-gray-200"
+                  />
+                  <Select value={form.guestId} onValueChange={(v) => set('guestId', v)}>
+                    <SelectTrigger className="bg-gray-50 border-gray-200">
+                      <SelectValue placeholder="Chọn khách hàng..." />
+                    </SelectTrigger>
+                    <SelectContent className="bg-white border-gray-200 text-gray-800 max-h-64">
+                      {guests.length === 0 ? (
+                        <div className="py-3 text-center text-sm text-gray-400">
+                          Chưa có khách. Bấm &ldquo;+ Khách mới&rdquo; để tạo.
+                        </div>
+                      ) : filteredGuests.list.length === 0 ? (
+                        <div className="py-3 text-center text-sm text-gray-400">
+                          Không tìm thấy khách phù hợp.
+                        </div>
+                      ) : (
+                        <>
+                          {filteredGuests.list.map((g) => (
+                            <SelectItem key={g.id} value={g.id}>
+                              {g.name}{g.phone ? ` — ${g.phone}` : ''}
+                            </SelectItem>
+                          ))}
+                          {filteredGuests.total > MAX_GUEST_OPTIONS && (
+                            <div className="py-2 text-center text-xs text-gray-400">
+                              Hiển thị {MAX_GUEST_OPTIONS}/{filteredGuests.total} khách, nhập từ khóa để thu hẹp.
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
               )}
             </div>
 
@@ -297,8 +347,8 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
                           <SelectItem key={room.id} value={room.id}>
                             Phòng {room.roomNumber}
                             {room.floor ? ` · Tầng ${room.floor}` : ''}
-                            {type.basePrice
-                              ? ` · ${Number(type.basePrice).toLocaleString('vi-VN')}đ/đêm`
+                            {toNumber(type.basePrice) > 0
+                              ? ` · ${formatMoney(type.basePrice)}đ/đêm`
                               : ''}
                           </SelectItem>
                         ))}
@@ -386,7 +436,7 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
                 <Input
                   type="number"
                   min={0}
-                  value={form.roomPrice || ''}
+                  value={roomPrice || ''}
                   onChange={(e) => set('roomPrice', Number(e.target.value))}
                   placeholder="0"
                   className="bg-gray-50 border-gray-200"
@@ -396,7 +446,7 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
                 <Label>Tổng tiền ({nights} đêm)</Label>
                 <Input
                   readOnly
-                  value={totalAmount.toLocaleString('vi-VN')}
+                  value={formatMoney(totalAmount)}
                   className="bg-gray-50 border-gray-200 font-semibold text-blue-600 cursor-not-allowed"
                 />
               </div>
@@ -419,7 +469,7 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
                 <Label>Còn lại</Label>
                 <Input
                   readOnly
-                  value={Math.max(0, totalAmount - form.paidAmount).toLocaleString('vi-VN')}
+                  value={formatMoney(Math.max(0, totalAmount - paidAmount))}
                   className="bg-gray-50 border-gray-200 text-gray-500 cursor-not-allowed"
                 />
               </div>
@@ -479,12 +529,12 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
                 )}
                 <p>
                   <span className="text-gray-400">Tổng tiền:</span>{' '}
-                  <strong className="text-blue-600">{totalAmount.toLocaleString('vi-VN')} ₫</strong>
+                  <strong className="text-blue-600">{formatMoney(totalAmount)} ₫</strong>
                 </p>
-                {form.paidAmount > 0 && (
+                {paidAmount > 0 && (
                   <p>
                     <span className="text-gray-400">Đặt cọc:</span>{' '}
-                    <strong className="text-orange-500">{form.paidAmount.toLocaleString('vi-VN')} ₫</strong>
+                    <strong className="text-orange-500">{formatMoney(paidAmount)} ₫</strong>
                   </p>
                 )}
               </div>

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,11 +10,55 @@ import { useRentalMutation } from '@/features/rentals/hooks/use-rentals';
 import { useAuthStore } from '@/store/use-auth-store';
 import { toast } from 'sonner';
 
-export function RentalModal({ isOpen, onClose, rental, vehicles, bookings, onSaved }: any) {
-    const { createRental } = useRentalMutation() as any;
-    const { activePropertyId } = useAuthStore();
-    
-    const [formData, setFormData] = useState({
+const DATETIME_LOCAL = "yyyy-MM-dd'T'HH:mm";
+
+interface BookingOption {
+    id: string;
+    guest?: { name?: string; phone?: string };
+    bookingRooms?: { roomType?: { name?: string }; room?: { roomNumber?: string } }[];
+}
+
+interface RentalFormSource {
+    vehicleId?: string;
+    vehicleName?: string;
+    plateNumber?: string;
+    type?: string;
+    provider?: string;
+    bookingId?: string;
+    guestName?: string;
+    guestPhone?: string;
+    startTime: string;
+    endTime: string;
+    pricePerDay?: number | string;
+    notes?: string;
+    vehicle?: { name?: string; plateNumber?: string; type?: string; provider?: string };
+}
+
+const toBookingList = (bookings: unknown): BookingOption[] => {
+    const wrapped = (bookings as { data?: unknown } | null)?.data;
+    return (Array.isArray(wrapped) ? wrapped : (Array.isArray(bookings) ? bookings : [])) as BookingOption[];
+};
+
+// Builds the initial form state; called from state initializers/handlers, never during render.
+const buildFormData = (rental?: RentalFormSource | null) => {
+    if (rental) {
+        return {
+            vehicleId: rental.vehicleId || '',
+            vehicleName: rental.vehicleName || rental.vehicle?.name || '',
+            plateNumber: rental.plateNumber || rental.vehicle?.plateNumber || '',
+            type: rental.type || rental.vehicle?.type || 'SCOOTER',
+            provider: rental.provider || rental.vehicle?.provider || '',
+            bookingId: rental.bookingId || '',
+            guestName: rental.guestName || '',
+            guestPhone: rental.guestPhone || '',
+            startTime: format(new Date(rental.startTime), DATETIME_LOCAL),
+            endTime: format(new Date(rental.endTime), DATETIME_LOCAL),
+            pricePerDay: rental.pricePerDay?.toString() || '',
+            notes: rental.notes || '',
+        };
+    }
+    const now = Date.now();
+    return {
         vehicleId: '',
         vehicleName: '',
         plateNumber: '',
@@ -23,61 +67,37 @@ export function RentalModal({ isOpen, onClose, rental, vehicles, bookings, onSav
         bookingId: '',
         guestName: '',
         guestPhone: '',
-        startTime: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
-        endTime: format(new Date(Date.now() + 86400000), "yyyy-MM-dd'T'HH:mm"),
+        startTime: format(new Date(now), DATETIME_LOCAL),
+        endTime: format(new Date(now + 86400000), DATETIME_LOCAL),
         pricePerDay: '',
         notes: '',
-    });
+    };
+};
+
+export function RentalModal({ isOpen, onClose, rental, vehicles, bookings, onSaved }: any) {
+    const { createRental } = useRentalMutation() as any;
+    const { activePropertyId } = useAuthStore();
+
+    const [formData, setFormData] = useState(() => buildFormData(rental));
     const [loading, setLoading] = useState(false);
 
-    useEffect(() => {
-        if (rental) {
-            setFormData({
-                vehicleId: rental.vehicleId || '',
-                vehicleName: rental.vehicleName || rental.vehicle?.name || '',
-                plateNumber: rental.plateNumber || rental.vehicle?.plateNumber || '',
-                type: rental.type || rental.vehicle?.type || 'SCOOTER',
-                provider: rental.provider || rental.vehicle?.provider || '',
-                bookingId: rental.bookingId || '',
-                guestName: rental.guestName || '',
-                guestPhone: rental.guestPhone || '',
-                startTime: format(new Date(rental.startTime), "yyyy-MM-dd'T'HH:mm"),
-                endTime: format(new Date(rental.endTime), "yyyy-MM-dd'T'HH:mm"),
-                pricePerDay: rental.pricePerDay?.toString() || '',
-                notes: rental.notes || '',
-            });
-        } else {
-            setFormData({
-                vehicleId: '',
-                vehicleName: '',
-                plateNumber: '',
-                type: 'SCOOTER',
-                provider: '',
-                bookingId: '',
-                guestName: '',
-                guestPhone: '',
-                startTime: format(new Date(), "yyyy-MM-dd'T'HH:mm"),
-                endTime: format(new Date(Date.now() + 86400000), "yyyy-MM-dd'T'HH:mm"),
-                pricePerDay: '',
-                notes: '',
-            });
-        }
-    }, [rental, isOpen]);
+    // Reset the form whenever the dialog is (re)opened or a different rental is shown
+    // (state adjustment during render instead of a setState-in-effect).
+    const [lastInit, setLastInit] = useState({ rental, isOpen });
+    if (lastInit.rental !== rental || lastInit.isOpen !== isOpen) {
+        setLastInit({ rental, isOpen });
+        setFormData(buildFormData(rental));
+    }
 
-    // Auto-fill guest name from booking
-    useEffect(() => {
-        if (formData.bookingId && formData.bookingId !== 'none') {
-            const bookingsList = Array.isArray(bookings.data) ? bookings.data : (Array.isArray(bookings) ? bookings : []);
-            const b = bookingsList.find((x: any) => x.id === formData.bookingId);
-            if (b) {
-                setFormData(prev => ({
-                    ...prev,
-                    guestName: b.guest?.name || '',
-                    guestPhone: b.guest?.phone || ''
-                }));
-            }
-        }
-    }, [formData.bookingId, bookings]);
+    // Auto-fill guest name/phone from the selected booking
+    const handleBookingChange = (bookingId: string) => {
+        const b = bookingId !== 'none' ? toBookingList(bookings).find((x) => x.id === bookingId) : null;
+        setFormData(prev => ({
+            ...prev,
+            bookingId,
+            ...(b ? { guestName: b.guest?.name || '', guestPhone: b.guest?.phone || '' } : {}),
+        }));
+    };
 
     const handleSubmit = async (e: any) => {
         e.preventDefault();
@@ -85,7 +105,7 @@ export function RentalModal({ isOpen, onClose, rental, vehicles, bookings, onSav
         try {
             const propertyId = activePropertyId || process.env.NEXT_PUBLIC_DEFAULT_PROPERTY_ID || '';
             if (!propertyId) {
-                toast.error('Thiáº¿u propertyId');
+                toast.error('Thiếu propertyId');
                 return;
             }
 
@@ -132,13 +152,13 @@ export function RentalModal({ isOpen, onClose, rental, vehicles, bookings, onSav
                     <div className="grid grid-cols-2 gap-4">
                         <div className="grid gap-2">
                             <Label className="text-gray-700">Gán với Đặt phòng (tùy chọn)</Label>
-                            <Select value={formData.bookingId} onValueChange={v => setFormData({ ...formData, bookingId: v })}>
+                            <Select value={formData.bookingId} onValueChange={handleBookingChange}>
                                 <SelectTrigger className="bg-gray-50 border-gray-200 text-white">
                                     <SelectValue placeholder="Chọn đơn đặt phòng" />
                                 </SelectTrigger>
                                 <SelectContent className="bg-gray-50 border-gray-200 text-white">
                                     <SelectItem value="none">Không gán</SelectItem>
-                                    {(Array.isArray(bookings.data) ? bookings.data : (Array.isArray(bookings) ? bookings : [])).map((b: any) => (
+                                    {toBookingList(bookings).map((b) => (
                                         <SelectItem key={b.id} value={b.id}>
                                             {b.guest?.name} - {b.bookingRooms?.[0]?.roomType?.name} (P.{b.bookingRooms?.[0]?.room?.roomNumber})
                                         </SelectItem>

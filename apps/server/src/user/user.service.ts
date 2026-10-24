@@ -16,8 +16,20 @@ import { User } from './entities/user.entity';
 import { UserAddress } from './entities/user-address.entity';
 import { UserPasswordHistory } from './entities/user-password-history.entity';
 import { AuditLogService } from '../audit-log/audit-log.service';
+import { PermissionService } from '../permission/permission.service';
+import { UserPayload } from '../common/interfaces/request-with-user.interface';
 import { ROLE } from './enum/role';
+import {
+  LOCK_REASON,
+  LOGIN_LOCK_MS,
+  MAX_FAILED_LOGINS,
+  lockedState,
+  unlockedState,
+} from './user-lock';
 import * as bcrypt from 'bcrypt';
+
+// Excluded from default selects (select: false); only auth code paths load them explicitly
+const SECRET_COLUMNS = ['user.password', 'user.hashedRefreshToken', 'user.twoFactorSecret'];
 
 @Injectable()
 export class UserService {
@@ -28,6 +40,7 @@ export class UserService {
     @InjectRepository(UserPasswordHistory)
     private readonly passwordHistoryRepo: Repository<UserPasswordHistory>,
     private readonly auditLogService: AuditLogService,
+    private readonly permissionService: PermissionService,
   ) {}
 
   // ── Admin-level user management (ADMIN role only) ─────────────────────────
@@ -69,8 +82,13 @@ export class UserService {
     return this.stripSensitive(user);
   }
 
-  async findOneRaw(id: string) {
-    return this.repo.findOne({ where: { id } });
+  /** Includes password / refresh-token hash / 2FA secret — never return the result to clients. */
+  async findOneWithSecrets(id: string) {
+    return this.repo
+      .createQueryBuilder('user')
+      .addSelect(SECRET_COLUMNS)
+      .where('user.id = :id', { id })
+      .getOne();
   }
 
   async findByPhone(phone: string) {
@@ -87,6 +105,27 @@ export class UserService {
 
   async findByUsernameAndProperty(username: string, propertyId: string) {
     return this.repo.findOne({ where: { username, propertyId } });
+  }
+
+  /** Hotel user lookup for login (includes secrets). */
+  async findForLogin(username: string, propertyId: string) {
+    return this.repo
+      .createQueryBuilder('user')
+      .addSelect(SECRET_COLUMNS)
+      .where('user.username = :username', { username })
+      .andWhere('user.propertyId = :propertyId', { propertyId })
+      .getOne();
+  }
+
+  /** System admin lookup for login (includes secrets). */
+  async findAdminForLogin(username: string) {
+    return this.repo
+      .createQueryBuilder('user')
+      .addSelect(SECRET_COLUMNS)
+      .where('user.username = :username', { username })
+      .andWhere('user.role = :role', { role: ROLE.ADMIN })
+      .orderBy('user.createdAt', 'ASC')
+      .getOne();
   }
 
   async update(id: string, dto: UpdateUserDto) {
@@ -114,7 +153,12 @@ export class UserService {
     return users.map((u) => this.stripSensitive(u));
   }
 
-  async createInternalUser(propertyId: string, dto: CreateInternalUserDto) {
+  async createInternalUser(actor: UserPayload, propertyId: string, dto: CreateInternalUserDto) {
+    if (dto.customRoleId) {
+      await this.permissionService.assertCanAssignRoles(actor);
+      await this.permissionService.assertCustomRoleInProperty(dto.customRoleId, propertyId);
+    }
+
     // Check username uniqueness within property
     const existingUsername = await this.repo.findOne({
       where: { username: dto.username, propertyId },
@@ -141,41 +185,80 @@ export class UserService {
     return this.stripSensitive(saved);
   }
 
-  async updateInternalUser(userId: string, propertyId: string, dto: UpdateInternalUserDto) {
+  async updateInternalUser(
+    actor: UserPayload,
+    userId: string,
+    propertyId: string,
+    dto: UpdateInternalUserDto,
+  ) {
     const user = await this.repo.findOne({ where: { id: userId, propertyId, role: ROLE.INTERNAL_USER } });
     if (!user) throw new NotFoundException('Không tìm thấy nhân viên');
+
+    const isSelf = actor.id === user.id;
+    // The UI always resends customRoleId, so only an actual change counts as a role change
+    const nextRoleId = dto.customRoleId === undefined ? undefined : dto.customRoleId || null;
+    const roleChanged = nextRoleId !== undefined && nextRoleId !== (user.customRoleId ?? null);
+
+    if (roleChanged) {
+      if (isSelf) throw new ForbiddenException('Bạn không thể tự thay đổi vai trò của mình');
+      await this.permissionService.assertCanAssignRoles(actor);
+      if (nextRoleId) await this.permissionService.assertCustomRoleInProperty(nextRoleId, propertyId);
+    }
+    if (dto.newPassword && isSelf) {
+      throw new ForbiddenException('Hãy đổi mật khẩu của chính bạn trong trang tài khoản');
+    }
+    if (roleChanged || dto.newPassword) {
+      await this.permissionService.assertCanManageUser(actor, user);
+    }
+
+    if (dto.phone && dto.phone !== user.phone) {
+      const existingPhone = await this.repo.findOne({ where: { phone: dto.phone }, select: ['id'] });
+      if (existingPhone && existingPhone.id !== user.id) {
+        throw new ConflictException('Số điện thoại đã được đăng ký');
+      }
+    }
 
     if (dto.name) user.name = dto.name;
     if (dto.phone) user.phone = dto.phone;
-    if (dto.customRoleId !== undefined) user.customRoleId = dto.customRoleId ?? null;
+    if (roleChanged) user.customRoleId = nextRoleId ?? null;
+    const saved = await this.repo.save(user);
 
     if (dto.newPassword) {
       const passwordHash = await bcrypt.hash(dto.newPassword, 10);
-      user.password = passwordHash;
+      // A reset password also ends the target's existing sessions
+      await this.repo.update(userId, { password: passwordHash, hashedRefreshToken: null });
       await this.addToPasswordHistory(userId, passwordHash);
     }
 
-    const saved = await this.repo.save(user);
     return this.stripSensitive(saved);
   }
 
-  async removeInternalUser(userId: string, propertyId: string) {
+  async removeInternalUser(actor: UserPayload, userId: string, propertyId: string) {
     const user = await this.repo.findOne({ where: { id: userId, propertyId, role: ROLE.INTERNAL_USER } });
     if (!user) throw new NotFoundException('Không tìm thấy nhân viên');
+    if (actor.id === user.id) throw new ForbiddenException('Bạn không thể xóa tài khoản của chính mình');
+    await this.permissionService.assertCanManageUser(actor, user);
     await this.repo.delete(userId);
     return { success: true };
   }
 
-  async toggleInternalUserLock(userId: string, propertyId: string) {
+  async toggleInternalUserLock(actor: UserPayload, userId: string, propertyId: string) {
     const user = await this.repo.findOne({ where: { id: userId, propertyId, role: ROLE.INTERNAL_USER } });
     if (!user) throw new NotFoundException('Không tìm thấy nhân viên');
-    user.isLocked = !user.isLocked;
-    if (!user.isLocked) {
-      user.failCount = 0;
-      user.lockedAt = null;
+    if (actor.id === user.id) throw new ForbiddenException('Bạn không thể tự khóa tài khoản của mình');
+    await this.permissionService.assertCanManageUser(actor, user);
+
+    if (user.isLocked) {
+      // Locks placed by the platform (suspension, admin) can only be lifted by a system admin
+      const platformLock = !!user.lockReason && user.lockReason !== LOCK_REASON.MANUAL;
+      if (actor.role !== ROLE.ADMIN && platformLock) {
+        throw new ForbiddenException('Tài khoản này bị khóa bởi quản trị hệ thống');
+      }
+      await this.repo.update(user.id, unlockedState());
+      return { isLocked: false };
     }
-    await this.repo.save(user);
-    return { isLocked: user.isLocked };
+    await this.repo.update(user.id, lockedState(LOCK_REASON.MANUAL));
+    return { isLocked: true };
   }
 
   // ── Auth helpers ──────────────────────────────────────────────────────────
@@ -183,12 +266,14 @@ export class UserService {
   async createOrUpdateGoogleUser(googleProfile: {
     googleId: string;
     email: string;
+    emailVerified: boolean;
     firstName: string;
     lastName: string;
     picture?: string;
   }) {
     let user = await this.findByGoogleId(googleProfile.googleId);
-    if (!user && googleProfile.email) {
+    // Only link an existing account by email when Google has verified that address
+    if (!user && googleProfile.email && googleProfile.emailVerified) {
       user = await this.findByEmail(googleProfile.email);
     }
 
@@ -220,7 +305,7 @@ export class UserService {
   }
 
   async changePassword(userId: string, currentPassword: string, newPassword: string) {
-    const user = await this.repo.findOne({ where: { id: userId } });
+    const user = await this.findOneWithSecrets(userId);
     if (!user) throw new NotFoundException('User not found');
     if (!user.password)
       throw new ForbiddenException('User registered with Google cannot change password');
@@ -234,6 +319,7 @@ export class UserService {
       where: { user: { id: userId } },
       order: { createdAt: 'DESC' },
       take: 3,
+      select: { id: true, passwordHash: true, createdAt: true },
     });
 
     for (const history of histories) {
@@ -244,35 +330,43 @@ export class UserService {
     }
 
     const newPasswordHash = await bcrypt.hash(newPassword, 10);
-    user.password = newPasswordHash;
-    await this.repo.save(user);
+    await this.repo.update(userId, { password: newPasswordHash });
     await this.addToPasswordHistory(userId, newPasswordHash);
 
     return { message: 'Password changed successfully' };
   }
 
+  /** Counts a failed login; MAX_FAILED_LOGINS in a row lock the account temporarily (not isLocked). */
   async handleFailedLogin(userId: string) {
-    const user = await this.repo.findOne({ where: { id: userId } });
-    if (!user) return;
-    user.failCount += 1;
-    if (user.failCount >= 5 && !user.isLocked) {
-      user.isLocked = true;
-      user.lockedAt = new Date();
-      await this.logAction(userId, 'LOCK_ACCOUNT', undefined, {
-        reason: 'Exceeded 5 failed login attempts',
-      });
-    }
-    await this.repo.save(user);
+    await this.repo.increment({ id: userId }, 'failCount', 1);
+    const user = await this.repo.findOne({ where: { id: userId }, select: ['id', 'failCount'] });
+    if (!user || user.failCount < MAX_FAILED_LOGINS) return;
+
+    const lockedUntil = new Date(Date.now() + LOGIN_LOCK_MS);
+    await this.repo.update(userId, { failCount: 0, lockedUntil });
+    await this.logAction(userId, 'LOCK_ACCOUNT', undefined, {
+      reason: `Exceeded ${MAX_FAILED_LOGINS} failed login attempts`,
+      lockedUntil: lockedUntil.toISOString(),
+    });
   }
 
   async resetFailedLogin(userId: string) {
-    const user = await this.repo.findOne({ where: { id: userId } });
-    if (user && user.failCount > 0) {
-      user.failCount = 0;
-      user.isLocked = false;
-      user.lockedAt = null;
-      await this.repo.save(user);
-    }
+    await this.repo.update(userId, { failCount: 0, lockedUntil: null });
+  }
+
+  /**
+   * Accounts auto-locked by the old permanent lockout have isLocked=true, no lockReason and a high
+   * failCount. Convert them to the temporary lock so they recover on their own.
+   */
+  async releaseLegacyAutoLock(user: User) {
+    if (!user.isLocked || user.lockReason || user.failCount < MAX_FAILED_LOGINS) return;
+    const lockedUntil = user.lockedAt
+      ? new Date(new Date(user.lockedAt).getTime() + LOGIN_LOCK_MS)
+      : null;
+    await this.repo.update(user.id, { isLocked: false, failCount: 0, lockedUntil });
+    user.isLocked = false;
+    user.failCount = 0;
+    user.lockedUntil = lockedUntil;
   }
 
   async logAction(

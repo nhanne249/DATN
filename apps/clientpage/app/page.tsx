@@ -15,6 +15,12 @@ const API_BASE = (() => {
 })();
 const SLUG = process.env.NEXT_PUBLIC_HOTEL_SLUG || 'my-hotel';
 
+// The API wraps every payload as { error, message, data }
+const readData = async <T,>(res: Response): Promise<T> => {
+  const body = await res.json();
+  return body && typeof body === 'object' && 'error' in body && 'data' in body ? body.data : body;
+};
+
 // ── Types ───────────────────────────────────────────────────────────────────
 interface HotelConfig {
   hotelName?: string;
@@ -115,8 +121,11 @@ export default function HomePage() {
           fetch(`${API_BASE}/public/${SLUG}`, { cache: 'no-store' }),
           fetch(`${API_BASE}/public/${SLUG}/rooms`, { cache: 'no-store' }),
         ]);
-        if (cfgRes.ok) setConfig(await cfgRes.json());
-        if (roomsRes.ok) setRoomTypes(await roomsRes.json());
+        if (cfgRes.ok) setConfig(await readData<HotelConfig>(cfgRes));
+        if (roomsRes.ok) {
+          const rooms = await readData<RoomType[]>(roomsRes);
+          setRoomTypes(Array.isArray(rooms) ? rooms : []);
+        }
       } catch (e) {
         console.error(e);
       } finally {
@@ -135,7 +144,8 @@ export default function HomePage() {
         { cache: 'no-store' },
       );
       if (res.ok) {
-        setAvailability(await res.json());
+        const rooms = await readData<RoomType[]>(res);
+        setAvailability(Array.isArray(rooms) ? rooms : []);
         setSearched(true);
         document.getElementById('rooms')?.scrollIntoView({ behavior: 'smooth' });
       }
@@ -174,7 +184,7 @@ export default function HomePage() {
         }),
       });
       if (res.ok) {
-        setBookingResult(await res.json());
+        setBookingResult(await readData<BookingResult>(res));
         setBookingRoom(null);
         setFormError('');
       } else {

@@ -1,9 +1,18 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { AdminService } from './admin.service';
 import { Property } from '../property/entities/property.entity';
 import { User } from '../user/entities/user.entity';
+import { ROLE } from '../user/enum/role';
+
+const UNLOCKED = {
+  isLocked: false,
+  lockReason: null,
+  lockedAt: null,
+  lockedUntil: null,
+  failCount: 0,
+};
 
 describe('AdminService', () => {
   let service: AdminService;
@@ -25,7 +34,7 @@ describe('AdminService', () => {
       id: 'user-1',
       name: 'Manager',
       username: 'manager1',
-      role: 'hotel_manager',
+      role: ROLE.INTERNAL_USER,
       propertyId: 'prop-1',
       isLocked: true,
       failCount: 3,
@@ -65,7 +74,7 @@ describe('AdminService', () => {
   });
 
   describe('approveProperty', () => {
-    it('should set status to active and unlock manager', async () => {
+    it('should set status to active and unlock the pending registrant', async () => {
       propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'pending' }));
       propertyRepo.save.mockResolvedValue(mockProperty({ status: 'active' }));
       userRepo.update.mockResolvedValue({} as any);
@@ -76,10 +85,14 @@ describe('AdminService', () => {
       expect(propertyRepo.save).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'active' }),
       );
-      expect(userRepo.update).toHaveBeenCalledWith(
-        { propertyId: 'prop-1' },
-        { isLocked: false, failCount: 0 },
-      );
+      expect(userRepo.update).toHaveBeenCalledWith({ propertyId: 'prop-1' }, UNLOCKED);
+    });
+
+    it('should refuse to approve a property that is not pending', async () => {
+      propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'suspended' }));
+
+      await expect(service.approveProperty('prop-1')).rejects.toThrow('Only pending properties');
+      expect(userRepo.update).not.toHaveBeenCalled();
     });
 
     it('should throw if property not found', async () => {
@@ -90,7 +103,7 @@ describe('AdminService', () => {
   });
 
   describe('restoreProperty', () => {
-    it('should set status to active and unlock manager (separate from approve)', async () => {
+    it('should set status to active and only unlock users locked by the property status', async () => {
       propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'suspended' }));
       propertyRepo.save.mockResolvedValue(mockProperty({ status: 'active' }));
       userRepo.update.mockResolvedValue({} as any);
@@ -101,9 +114,14 @@ describe('AdminService', () => {
       expect(propertyRepo.save).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'active' }),
       );
+      expect(userRepo.update).toHaveBeenCalledTimes(1);
       expect(userRepo.update).toHaveBeenCalledWith(
-        { propertyId: 'prop-1' },
-        { isLocked: false, failCount: 0 },
+        {
+          propertyId: 'prop-1',
+          isLocked: true,
+          lockReason: In(['property_suspended', 'property_rejected', 'pending_approval']),
+        },
+        UNLOCKED,
       );
     });
 
@@ -115,7 +133,7 @@ describe('AdminService', () => {
   });
 
   describe('suspendProperty', () => {
-    it('should set status to suspended and lock all users', async () => {
+    it('should set status to suspended, revoke sessions and lock users not already locked', async () => {
       propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'active' }));
       propertyRepo.save.mockResolvedValue(mockProperty({ status: 'suspended' }));
       userRepo.update.mockResolvedValue({} as any);
@@ -125,58 +143,107 @@ describe('AdminService', () => {
       expect(result).toEqual({ success: true, status: 'suspended' });
       expect(userRepo.update).toHaveBeenCalledWith(
         { propertyId: 'prop-1' },
-        { isLocked: true },
+        { hashedRefreshToken: null },
+      );
+      expect(userRepo.update).toHaveBeenCalledWith(
+        { propertyId: 'prop-1', isLocked: false },
+        expect.objectContaining({
+          isLocked: true,
+          lockReason: 'property_suspended',
+          hashedRefreshToken: null,
+        }),
       );
     });
   });
 
   describe('rejectProperty', () => {
-    it('should set status to rejected without locking users', async () => {
+    it('should set status to rejected and lock users with the rejection reason', async () => {
       propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'pending' }));
       propertyRepo.save.mockResolvedValue(mockProperty({ status: 'rejected' }));
+      userRepo.update.mockResolvedValue({} as any);
 
       const result = await service.rejectProperty('prop-1');
 
       expect(result).toEqual({ success: true, status: 'rejected' });
-      expect(userRepo.update).not.toHaveBeenCalled();
+      expect(userRepo.update).toHaveBeenCalledWith(
+        { propertyId: 'prop-1' },
+        { hashedRefreshToken: null },
+      );
+      expect(userRepo.update).toHaveBeenCalledWith(
+        { propertyId: 'prop-1', isLocked: false },
+        expect.objectContaining({ isLocked: true, lockReason: 'property_rejected' }),
+      );
     });
   });
 
   describe('toggleUserLock', () => {
-    it('should toggle lock for non-admin user', async () => {
+    it('should lock a non-admin user with the admin reason and revoke its session', async () => {
       userRepo.findOne.mockResolvedValue(mockUser({ isLocked: false }));
-      userRepo.save.mockResolvedValue(mockUser({ isLocked: true }));
+      userRepo.update.mockResolvedValue({} as any);
 
       const result = await service.toggleUserLock('user-1', 'admin-1');
 
       expect(result).toEqual({ isLocked: true });
+      expect(userRepo.update).toHaveBeenCalledWith(
+        'user-1',
+        expect.objectContaining({ isLocked: true, lockReason: 'admin', hashedRefreshToken: null }),
+      );
     });
 
-    it('should reset failCount and lockedAt when unlocking', async () => {
+    it('should reset failCount, lockedAt and the temporary lock when unlocking', async () => {
       userRepo.findOne.mockResolvedValue(mockUser({ isLocked: true, failCount: 5 }));
       userRepo.save.mockResolvedValue(mockUser({ isLocked: false, failCount: 0 }));
 
       const result = await service.toggleUserLock('user-1', 'admin-1');
 
       expect(result).toEqual({ isLocked: false });
-      expect(userRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({ failCount: 0, lockedAt: null }),
+      expect(userRepo.save).toHaveBeenCalledWith(expect.objectContaining(UNLOCKED));
+    });
+
+    it('should clear the temporary (failed-login) lock of an admin account', async () => {
+      userRepo.findOne.mockResolvedValue(
+        mockUser({
+          id: 'admin-2',
+          role: ROLE.ADMIN,
+          isLocked: false,
+          lockedUntil: new Date(Date.now() + 60_000),
+        }),
       );
+      userRepo.save.mockImplementation(async (u) => u as User);
+
+      const result = await service.toggleUserLock('admin-2', 'admin-1');
+
+      expect(result).toEqual({ isLocked: false });
+      expect(userRepo.save).toHaveBeenCalledWith(expect.objectContaining({ lockedUntil: null }));
     });
 
     it('should REJECT locking another admin', async () => {
-      userRepo.findOne.mockResolvedValue(mockUser({ role: 'admin' }));
+      userRepo.findOne.mockResolvedValue(
+        mockUser({ id: 'admin-2', role: ROLE.ADMIN, isLocked: false }),
+      );
 
       await expect(service.toggleUserLock('admin-2', 'admin-1')).rejects.toThrow(
         'Cannot lock/unlock admin accounts',
       );
+      expect(userRepo.update).not.toHaveBeenCalled();
     });
 
-    it('should REJECT locking oneself (admin)', async () => {
-      userRepo.findOne.mockResolvedValue(mockUser({ id: 'admin-1', role: 'admin' }));
+    it('should allow unlocking a locked-out admin account', async () => {
+      userRepo.findOne.mockResolvedValue(
+        mockUser({ id: 'admin-2', role: ROLE.ADMIN, isLocked: true }),
+      );
+      userRepo.save.mockImplementation(async (u) => u as User);
+
+      await expect(service.toggleUserLock('admin-2', 'admin-1')).resolves.toEqual({
+        isLocked: false,
+      });
+    });
+
+    it('should REJECT toggling oneself', async () => {
+      userRepo.findOne.mockResolvedValue(mockUser({ id: 'admin-1', role: ROLE.ADMIN }));
 
       await expect(service.toggleUserLock('admin-1', 'admin-1')).rejects.toThrow(
-        'Cannot lock/unlock admin accounts',
+        'Cannot lock/unlock your own account',
       );
     });
 
@@ -190,13 +257,31 @@ describe('AdminService', () => {
   });
 
   describe('deleteProperty', () => {
-    it('should delete property', async () => {
+    it('should lock users, revoke their sessions and delete the property', async () => {
+      propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'active' }));
       propertyRepo.delete.mockResolvedValue({} as any);
+      userRepo.update.mockResolvedValue({} as any);
 
       const result = await service.deleteProperty('prop-1');
 
       expect(result).toEqual({ success: true });
+      expect(userRepo.update).toHaveBeenCalledWith(
+        { propertyId: 'prop-1' },
+        expect.objectContaining({
+          isLocked: true,
+          lockReason: 'property_deleted',
+          hashedRefreshToken: null,
+          propertyId: null,
+        }),
+      );
       expect(propertyRepo.delete).toHaveBeenCalledWith('prop-1');
+    });
+
+    it('should throw if property not found', async () => {
+      propertyRepo.findOne.mockResolvedValue(null);
+
+      await expect(service.deleteProperty('nonexistent')).rejects.toThrow('Property not found');
+      expect(propertyRepo.delete).not.toHaveBeenCalled();
     });
   });
 

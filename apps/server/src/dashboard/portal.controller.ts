@@ -22,6 +22,26 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { STAFF_ROLES } from '../auth/constants/role-groups.constant';
 import { PortalService } from './portal.service';
 import { RequestWithUser } from '../common/interfaces/request-with-user.interface';
+import {
+  ApplyDynamicPricingDto,
+  AssignChannelMessageDto,
+  BulkApplyRestrictionsDto,
+  ConnectChannelDto,
+  CreateCalendarShareDto,
+  CreateChannelRestrictionDto,
+  CreateEInvoiceDto,
+  CreateRecurringExpenseDto,
+  CreateResponseTemplateDto,
+  PropertyScopedDto,
+  ResyncChannelsDto,
+  SimulateDynamicPricingDto,
+  TrackGuideOpenDto,
+  TrackHelpSearchDto,
+  UpdateAccountPasswordDto,
+  UpdateAccountProfileDto,
+  UpdateChannelRestrictionDto,
+  UpsertAllocationRuleDto,
+} from './dto/portal.dto';
 
 @ApiTags('Portal')
 @Controller('dashboard/portal')
@@ -78,15 +98,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Create a calendar share link' })
   createCalendarShare(
     @Req() req: RequestWithUser,
-    @Body()
-    dto: {
-      propertyId: string;
-      name: string;
-      scope: string;
-      audience: string;
-      expiresAt: string;
-      url?: string;
-    },
+    @Body() dto: CreateCalendarShareDto,
   ) {
     return this.portalService.createCalendarShare(
       dto.propertyId,
@@ -100,7 +112,7 @@ export class PortalController {
   revokeCalendarShare(
     @Req() req: RequestWithUser,
     @Param('id') id: string,
-    @Body() dto: { propertyId: string },
+    @Body() dto: PropertyScopedDto,
   ) {
     return this.portalService.revokeCalendarShare(
       dto.propertyId,
@@ -120,15 +132,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Create channel restriction' })
   createChannelRestriction(
     @Req() req: RequestWithUser,
-    @Body()
-    dto: {
-      propertyId: string;
-      rule: string;
-      channel: string;
-      scope: string;
-      value: string;
-      status?: string;
-    },
+    @Body() dto: CreateChannelRestrictionDto,
   ) {
     return this.portalService.createChannelRestriction(
       dto.propertyId,
@@ -142,15 +146,7 @@ export class PortalController {
   updateChannelRestriction(
     @Req() req: RequestWithUser,
     @Param('id') id: string,
-    @Body()
-    dto: {
-      propertyId: string;
-      rule?: string;
-      channel?: string;
-      scope?: string;
-      value?: string;
-      status?: string;
-    },
+    @Body() dto: UpdateChannelRestrictionDto,
   ) {
     return this.portalService.updateChannelRestriction(
       dto.propertyId,
@@ -164,8 +160,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Bulk apply status for restrictions' })
   bulkApplyRestrictions(
     @Req() req: RequestWithUser,
-    @Body()
-    dto: { propertyId: string; ids: string[]; status: string },
+    @Body() dto: BulkApplyRestrictionsDto,
   ) {
     return this.portalService.bulkApplyChannelRestrictions(
       dto.propertyId,
@@ -187,7 +182,7 @@ export class PortalController {
   assignChannelMessage(
     @Req() req: RequestWithUser,
     @Param('id') id: string,
-    @Body() dto: { propertyId: string; assignee: string; note?: string },
+    @Body() dto: AssignChannelMessageDto,
   ) {
     return this.portalService.assignChannelMessage(
       dto.propertyId,
@@ -201,7 +196,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Create message response template' })
   createMessageTemplate(
     @Req() req: RequestWithUser,
-    @Body() dto: { propertyId: string; title: string; content: string },
+    @Body() dto: CreateResponseTemplateDto,
   ) {
     return this.portalService.createMessageTemplate(
       dto.propertyId,
@@ -221,7 +216,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Recalculate channel allocation' })
   recalculateAllocation(
     @Req() req: RequestWithUser,
-    @Body() dto: { propertyId: string },
+    @Body() dto: PropertyScopedDto,
   ) {
     return this.portalService.recalculateAllocation(
       dto.propertyId,
@@ -233,7 +228,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Create or update allocation rule' })
   upsertAllocationRule(
     @Req() req: RequestWithUser,
-    @Body() dto: { propertyId: string; roomTypeId: string; allocation: string },
+    @Body() dto: UpsertAllocationRuleDto,
   ) {
     return this.portalService.upsertAllocationRule(
       dto.propertyId,
@@ -253,7 +248,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Export channel reviews' })
   exportChannelReviews(
     @Req() req: RequestWithUser,
-    @Body() dto: { propertyId: string },
+    @Body() dto: PropertyScopedDto,
   ) {
     return this.portalService.exportChannelReviews(dto.propertyId, req.user.id);
   }
@@ -262,7 +257,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Create review response template' })
   createReviewTemplate(
     @Req() req: RequestWithUser,
-    @Body() dto: { propertyId: string; title: string; content: string },
+    @Body() dto: CreateResponseTemplateDto,
   ) {
     return this.portalService.createReviewTemplate(
       dto.propertyId,
@@ -282,7 +277,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Simulate dynamic pricing changes' })
   simulateDynamicPricing(
     @Req() req: RequestWithUser,
-    @Body() dto: { propertyId: string; percent?: number },
+    @Body() dto: SimulateDynamicPricingDto,
   ) {
     return this.portalService.simulateDynamicPricing(
       dto.propertyId,
@@ -295,8 +290,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Apply dynamic pricing to room type' })
   applyDynamicPricing(
     @Req() req: RequestWithUser,
-    @Body()
-    dto: { propertyId: string; roomTypeId: string; adjustmentPercent: number },
+    @Body() dto: ApplyDynamicPricingDto,
   ) {
     return this.portalService.applyDynamicPricing(
       dto.propertyId,
@@ -325,11 +319,11 @@ export class PortalController {
   @ApiOperation({ summary: 'Trigger manual re-sync' })
   resyncChannels(
     @Req() req: RequestWithUser,
-    @Body() dto: { propertyId: string; channelId?: string },
+    @Body() dto: ResyncChannelsDto,
   ) {
     return this.portalService.resyncChannels(
       dto.propertyId,
-      req.user.id,
+      req.user,
       dto.channelId,
     );
   }
@@ -338,13 +332,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Connect a new OTA channel from portal page' })
   connectChannel(
     @Req() req: RequestWithUser,
-    @Body()
-    dto: {
-      propertyId: string;
-      name: string;
-      type: string;
-      credentials?: Record<string, unknown>;
-    },
+    @Body() dto: ConnectChannelDto,
   ) {
     return this.portalService.connectChannel(dto.propertyId, req.user, dto);
   }
@@ -354,7 +342,7 @@ export class PortalController {
   refreshChannel(
     @Req() req: RequestWithUser,
     @Param('id') id: string,
-    @Body() dto: { propertyId: string },
+    @Body() dto: PropertyScopedDto,
   ) {
     return this.portalService.refreshChannel(dto.propertyId, id, req.user);
   }
@@ -370,16 +358,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Create recurring expense entry' })
   createRecurringExpense(
     @Req() req: RequestWithUser,
-    @Body()
-    dto: {
-      propertyId: string;
-      title: string;
-      amount: number;
-      interval: string;
-      nextDueDate: string;
-      category?: string;
-      description?: string;
-    },
+    @Body() dto: CreateRecurringExpenseDto,
   ) {
     return this.portalService.createRecurringExpense(
       dto.propertyId,
@@ -399,13 +378,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Create manual e-invoice entry' })
   createEInvoice(
     @Req() req: RequestWithUser,
-    @Body()
-    dto: {
-      propertyId: string;
-      customerName: string;
-      total: number;
-      bookingCode?: string;
-    },
+    @Body() dto: CreateEInvoiceDto,
   ) {
     return this.portalService.createEInvoice(dto.propertyId, req.user.id, dto);
   }
@@ -414,7 +387,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Sync e-invoices to provider' })
   syncEInvoices(
     @Req() req: RequestWithUser,
-    @Body() dto: { propertyId: string },
+    @Body() dto: PropertyScopedDto,
   ) {
     return this.portalService.syncEInvoices(dto.propertyId, req.user.id);
   }
@@ -429,7 +402,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Update current user profile from portal page' })
   updateAccountProfile(
     @Req() req: RequestWithUser,
-    @Body() dto: { name?: string; phone?: string; email?: string },
+    @Body() dto: UpdateAccountProfileDto,
   ) {
     return this.portalService.updateAccountProfile(req.user.id, dto);
   }
@@ -438,7 +411,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Update current user password from portal page' })
   updateAccountPassword(
     @Req() req: RequestWithUser,
-    @Body() dto: { currentPassword: string; newPassword: string },
+    @Body() dto: UpdateAccountPasswordDto,
   ) {
     return this.portalService.updateAccountPassword(req.user.id, dto);
   }
@@ -460,7 +433,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Track help search from portal' })
   trackHelpSearch(
     @Req() req: RequestWithUser,
-    @Body() dto: { propertyId?: string; query: string },
+    @Body() dto: TrackHelpSearchDto,
   ) {
     return this.portalService.trackHelpSearch(dto.propertyId, req.user.id, dto);
   }
@@ -469,7 +442,7 @@ export class PortalController {
   @ApiOperation({ summary: 'Track opening quick guide' })
   trackGuideOpen(
     @Req() req: RequestWithUser,
-    @Body() dto: { propertyId?: string; topic: string },
+    @Body() dto: TrackGuideOpenDto,
   ) {
     return this.portalService.trackGuideOpen(dto.propertyId, req.user.id, dto);
   }

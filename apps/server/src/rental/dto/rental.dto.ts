@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, IsEnum, IsNumber, IsUUID, IsOptional, IsDateString } from 'class-validator';
+import { IsString, IsEnum, IsNumber, IsUUID, IsOptional, IsDateString, Min } from 'class-validator';
 import { VehicleType, VehicleStatus } from '../entities/vehicle.entity';
 import { RentalStatus } from '../entities/vehicle-rental.entity';
 
@@ -23,6 +23,7 @@ export class CreateVehicleDto {
 
   @ApiProperty()
   @IsNumber()
+  @Min(0)
   dailyPrice: number;
 
   @ApiProperty({ example: 'uuid' })
@@ -54,6 +55,7 @@ export class UpdateVehicleDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsNumber()
+  @Min(0)
   dailyPrice?: number;
 
   @ApiPropertyOptional({ enum: VehicleStatus })
@@ -108,6 +110,7 @@ export class CreateRentalDto {
 
   @ApiProperty()
   @IsNumber()
+  @Min(0)
   pricePerDay: number;
 
   @ApiProperty({ example: 'uuid' })

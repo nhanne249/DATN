@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { format } from 'date-fns';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -14,6 +15,7 @@ import { WorkspacePage } from '@/components/dashboard/workspace-page';
 import { useAuthStore } from '@/store/use-auth-store';
 import { useRecurringExpenses, usePortalMutation } from '@/features/portal/hooks/use-portal';
 import { toast } from 'sonner';
+import { formatMoney, sumBy } from '@/lib/format';
 
 const INTERVALS = [
     { value: 'monthly', label: 'Hàng tháng' },
@@ -21,12 +23,13 @@ const INTERVALS = [
     { value: 'yearly', label: 'Hàng năm' },
 ];
 
-const defaultForm = {
+// Built on demand so the default due date is always "today" in local time.
+const createDefaultForm = () => ({
     title: '',
     amount: '',
     interval: 'monthly',
-    nextDueDate: new Date().toISOString().slice(0, 10),
-};
+    nextDueDate: format(new Date(), 'yyyy-MM-dd'),
+});
 
 export default function RecurringExpensePage() {
     const { activePropertyId } = useAuthStore();
@@ -35,10 +38,10 @@ export default function RecurringExpensePage() {
     const { createRecurringExpense } = usePortalMutation(propertyId);
 
     const [open, setOpen] = useState(false);
-    const [form, setForm] = useState(defaultForm);
+    const [form, setForm] = useState(createDefaultForm);
 
     const handleOpen = () => {
-        setForm(defaultForm);
+        setForm(createDefaultForm());
         setOpen(true);
     };
 
@@ -70,7 +73,7 @@ export default function RecurringExpensePage() {
     const rows = data.map((item) => [
         item.title,
         INTERVALS.find((i) => i.value === item.interval)?.label || item.interval,
-        new Date(item.nextDueDate).toISOString().slice(0, 10),
+        format(new Date(item.nextDueDate), 'dd/MM/yyyy'),
         <Badge
             key={item.id}
             className={
@@ -83,7 +86,7 @@ export default function RecurringExpensePage() {
         </Badge>,
     ]);
 
-    const totalRecurring = data.reduce((sum, item) => sum + item.amount, 0);
+    const totalRecurring = sumBy(data, (item) => item.amount);
 
     return (
         <>
@@ -101,7 +104,7 @@ export default function RecurringExpensePage() {
                 stats={[
                     {
                         label: 'Tổng chi định kỳ',
-                        value: `${totalRecurring.toLocaleString('vi-VN')} VND`,
+                        value: `${formatMoney(totalRecurring)} VND`,
                         hint: 'Tổng hợp các khoản đang active',
                     },
                     {

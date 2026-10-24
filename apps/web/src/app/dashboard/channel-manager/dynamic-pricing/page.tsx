@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { formatMoney } from '@/lib/format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,7 +22,7 @@ export default function DynamicPricingPage() {
 
   const rows = data.map((item) => [
     item.roomType,
-    `${item.currentPrice.toLocaleString('vi-VN')} VND`,
+    `${formatMoney(item.currentPrice)} VND`,
     `${item.adjustmentPercent >= 0 ? '+' : ''}${item.adjustmentPercent}%`,
     <Badge
       key={item.id}
@@ -33,7 +34,7 @@ export default function DynamicPricingPage() {
             : 'bg-blue-600/20 text-blue-300'
       }
     >
-      {item.status === 'Applied' ? 'Đã áp dụng' : item.status === 'Review' ? 'Cần xem xét' : item.status}
+      {item.status === 'Applied' ? 'Đã áp dụng' : item.status === 'Review' ? 'Cần xem xét' : item.status === 'Suggested' ? 'Đề xuất' : item.status}
     </Badge>,
   ]);
 

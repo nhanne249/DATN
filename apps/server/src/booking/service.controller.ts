@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -19,6 +20,7 @@ import {
 import { BookingService } from './booking.service';
 import { CreateServiceDto, UpdateServiceDto } from './dto/service.dto';
 import { Service } from './entities/service.entity';
+import { ScopedPropertyId } from './scoped-property-id.decorator';
 import { AuditLog } from '../audit-log/decorators/audit-log.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -58,8 +60,8 @@ export class ServiceController {
   @ApiOperation({ summary: 'Get a service by ID' })
   @ApiResponse({ status: 200, type: Service })
   @RequirePermission('entity.service', 'view')
-  findOne(@Param('id') id: string) {
-    return this.bookingService.findOneService(id);
+  findOne(@Param('id', ParseUUIDPipe) id: string, @ScopedPropertyId() propertyId?: string) {
+    return this.bookingService.findOneService(id, propertyId);
   }
 
   @Patch(':id')
@@ -67,8 +69,12 @@ export class ServiceController {
   @ApiOperation({ summary: 'Update a service' })
   @ApiResponse({ status: 200, type: Service })
   @RequirePermission('entity.service', 'update')
-  update(@Param('id') id: string, @Body() dto: UpdateServiceDto) {
-    return this.bookingService.updateService(id, dto);
+  update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateServiceDto,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.bookingService.updateService(id, dto, propertyId);
   }
 
   @Delete(':id')
@@ -76,7 +82,7 @@ export class ServiceController {
   @ApiOperation({ summary: 'Delete a service' })
   @ApiResponse({ status: 200, description: 'Service deleted successfully' })
   @RequirePermission('entity.service', 'delete')
-  remove(@Param('id') id: string) {
-    return this.bookingService.removeService(id);
+  remove(@Param('id', ParseUUIDPipe) id: string, @ScopedPropertyId() propertyId?: string) {
+    return this.bookingService.removeService(id, propertyId);
   }
 }

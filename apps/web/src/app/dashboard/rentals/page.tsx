@@ -5,7 +5,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { Bike, Plus, Calendar, User, Search, CheckCircle2, XCircle, Clock } from 'lucide-react';
+import { Bike, Plus, CheckCircle2, XCircle, Clock } from 'lucide-react';
 import { format } from 'date-fns';
 import { RentalModal } from '@/components/rentals/rental-modal';
 
@@ -13,6 +13,8 @@ import { useRentals, useVehicles, useRentalMutation } from '@/features/rentals/h
 import { useAuthStore } from '@/store/use-auth-store';
 import { useQuery } from '@tanstack/react-query';
 import axiosInstance from '@/lib/axios';
+import { useMounted } from '@/lib/use-mounted';
+import { formatMoney } from '@/lib/format';
 
 export default function RentalsPage() {
     const { activePropertyId: PROPERTY_ID } = useAuthStore();
@@ -22,17 +24,25 @@ export default function RentalsPage() {
     // We still need bookings for the modal, but let's use a hook or simple fetch for now
     // Ideally, bookings should have its own hook
     const { data: bookings = [] } = useQuery({
-        queryKey: ['bookings', PROPERTY_ID || ''],
+        queryKey: ['bookings', PROPERTY_ID || '', 'rentals'],
         queryFn: async () => {
-            const res = await axiosInstance.get(`/bookings?propertyId=${PROPERTY_ID || ''}`);
+            const res = await axiosInstance.get('/bookings', { params: { propertyId: PROPERTY_ID } });
             return res.data;
-        }
+        },
+        // Without a property the API would return bookings of every property (admin)
+        enabled: !!PROPERTY_ID,
     });
 
     const { recordPickup, recordReturn, updateStatus } = useRentalMutation();
 
-    const [mounted, setMounted] = useState(false);
-    useEffect(() => { setMounted(true); }, []);
+    const mounted = useMounted();
+
+    // Reference time for "rented for N days"; refreshed every minute instead of calling Date.now() during render
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+        return () => window.clearInterval(timer);
+    }, []);
 
     // Modal states
     const [isRentalModalOpen, setIsRentalModalOpen] = useState(false);
@@ -107,7 +117,7 @@ export default function RentalsPage() {
                                 ) : rentals.length === 0 ? (
                                     <TableRow className="border-gray-200"><TableCell colSpan={7} className="text-center py-8 text-gray-400">Chưa có đơn thuê nào</TableCell></TableRow>
                                 ) : rentals.map(r => {
-                                    const rentedHours = r.actualPickupTime ? Math.floor((Date.now() - new Date(r.actualPickupTime).getTime()) / (1000 * 60 * 60)) : 0;
+                                    const rentedHours = r.actualPickupTime ? Math.floor((now - new Date(r.actualPickupTime).getTime()) / (1000 * 60 * 60)) : 0;
                                     const rentedDays = Math.ceil(rentedHours / 24) || 0;
 
                                     return (
@@ -158,8 +168,8 @@ export default function RentalsPage() {
                                                 </div>
                                             </TableCell>
                                             <TableCell>
-                                                <div className="font-bold text-emerald-400">{r.totalAmount.toLocaleString()}đ</div>
-                                                <div className="text-[10px] text-gray-400">({r.pricePerDay.toLocaleString()}đ/ngày)</div>
+                                                <div className="font-bold text-emerald-400">{formatMoney(r.totalAmount)}đ</div>
+                                                <div className="text-[10px] text-gray-400">({formatMoney(r.pricePerDay)}đ/ngày)</div>
                                             </TableCell>
                                             <TableCell>
                                                 {r.status === 'ACTIVE' && (

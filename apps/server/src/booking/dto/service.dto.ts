@@ -1,5 +1,5 @@
-import { ApiProperty, PartialType } from '@nestjs/swagger';
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, IsBoolean } from 'class-validator';
+import { ApiProperty, OmitType, PartialType } from '@nestjs/swagger';
+import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, IsBoolean, Min } from 'class-validator';
 import { PricingMode, ServiceType } from '../entities/service.entity';
 
 export class CreateServiceDto {
@@ -20,6 +20,7 @@ export class CreateServiceDto {
 
   @ApiProperty()
   @IsNumber()
+  @Min(0)
   price: number;
 
   @ApiProperty({ enum: PricingMode, default: PricingMode.FIXED })
@@ -48,4 +49,5 @@ export class CreateServiceDto {
   propertyId: string;
 }
 
-export class UpdateServiceDto extends PartialType(CreateServiceDto) {}
+// propertyId is fixed once created
+export class UpdateServiceDto extends PartialType(OmitType(CreateServiceDto, ['propertyId'] as const)) {}

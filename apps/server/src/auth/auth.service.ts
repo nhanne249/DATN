@@ -15,11 +15,47 @@ import * as bcrypt from 'bcrypt';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { ROLE } from '../user/enum/role';
+import { User } from '../user/entities/user.entity';
+import { Property } from '../property/entities/property.entity';
+import { LOCK_REASON, isTemporarilyLocked } from '../user/user-lock';
 import { JwtPayload } from './strategies/jwt.strategy';
-import { OAuth2Client } from 'google-auth-library';
-import { Request } from 'express';
+import { OAuth2Client, TokenPayload } from 'google-auth-library';
 import * as speakeasy from 'speakeasy';
 import * as QRCode from 'qrcode';
+
+// Slugs that can never be registered by a hotel (the system admin can log in with these)
+const RESERVED_HOTEL_SLUGS = new Set(['admin', 'system', 'api', 'www', 'root']);
+const TWO_FACTOR_PURPOSE = '2fa';
+const TWO_FACTOR_CHALLENGE_TTL = '5m';
+
+export interface GoogleLoginProfile {
+  googleId: string;
+  email: string;
+  emailVerified: boolean;
+  firstName: string;
+  lastName: string;
+  picture?: string;
+}
+
+interface TwoFactorChallengePayload {
+  sub: string;
+  purpose: string;
+  /** Property context chosen at login (only meaningful for the system admin) */
+  pid?: string;
+}
+
+export interface TwoFactorRequiredResult {
+  requires2FA: true;
+  challengeToken: string;
+}
+
+export interface SessionResult {
+  user: Record<string, unknown>;
+  accessToken: string;
+  refreshToken: string;
+}
+
+export type LoginResult = TwoFactorRequiredResult | SessionResult;
 
 @Injectable()
 export class AuthService {
@@ -34,6 +70,10 @@ export class AuthService {
   ) { }
 
   async register(dto: RegisterDto) {
+    if (RESERVED_HOTEL_SLUGS.has(dto.hotelSlug)) {
+      throw new ConflictException('Tên định danh khách sạn đã được sử dụng');
+    }
+
     // Check slug uniqueness
     const existingProp = await this.properties.findBySlug(dto.hotelSlug);
     if (existingProp) throw new ConflictException('Tên định danh khách sạn đã được sử dụng');
@@ -69,6 +109,7 @@ export class AuthService {
       },
       ROLE.INTERNAL_USER,
     );
+    await this.users.repo.update(created.id, { lockReason: LOCK_REASON.PENDING_APPROVAL });
 
     await this.users.logAction(created.id, 'REGISTER_PENDING_APPROVAL', undefined, {
       hotelSlug: dto.hotelSlug,
@@ -84,69 +125,29 @@ export class AuthService {
     };
   }
 
-  async login(dto: LoginDto, ipAddress?: string) {
-    let user: any = null;
-    let property: any = null;
+  async login(dto: LoginDto, ipAddress?: string): Promise<LoginResult> {
+    const property = await this.properties.findBySlug(dto.hotelSlug);
 
-    // Check if logging in as system ADMIN
-    if (dto.username === 'admin') {
-      user = await this.users.repo.findOne({ where: { username: 'admin', role: ROLE.ADMIN } });
-    }
-
+    // Hotel accounts are scoped to their property; the system admin is only used when the
+    // hotel has no account with that username, so the two can never collide.
+    let user: User | null = property ? await this.users.findForLogin(dto.username, property.id) : null;
     if (!user) {
-      // Find property by slug
-      property = await this.properties.findBySlug(dto.hotelSlug);
-      if (!property) {
-        await this.users.logAction(undefined, 'LOGIN_FAIL', ipAddress, {
-          hotelSlug: dto.hotelSlug,
-          reason: 'Property not found',
-        });
-        throw new UnauthorizedException('Invalid credentials');
-      }
-
-      // Block login if property is not yet approved
-      if (property.status === 'pending') {
-        throw new ForbiddenException('Tài khoản đang chờ quản trị viên phê duyệt. Vui lòng kiên nhẫn chờ đợi.');
-      }
-      if (property.status === 'suspended') {
-        throw new ForbiddenException('Tài khoản khách sạn này đã bị đình chỉ. Vui lòng liên hệ hỗ trợ.');
-      }
-      if (property.status === 'rejected') {
-        throw new ForbiddenException('Yêu cầu đăng ký đã bị từ chối. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.');
-      }
-
-      // Find user by username within this property
-      user = await this.users.findByUsernameAndProperty(dto.username, property.id);
-    } else {
-      // If global admin, try to resolve property context if a valid slug is provided
-      if (dto.hotelSlug) {
-        property = await this.properties.findBySlug(dto.hotelSlug);
-      }
-    }
-
-    // Auto-assign propertyId to admin if they logged in with a valid slug
-    if (user && user.role === ROLE.ADMIN && property && !user.propertyId) {
-      user.propertyId = property.id;
-      await this.users.repo.update(user.id, { propertyId: property.id });
-      this.logger.log(`Auto-assigned property ${property.id} to admin user`);
+      user = await this.users.findAdminForLogin(dto.username);
     }
 
     if (!user) {
       await this.users.logAction(undefined, 'LOGIN_FAIL', ipAddress, {
         hotelSlug: dto.hotelSlug,
         username: dto.username,
-        reason: 'User not found',
+        reason: property ? 'User not found' : 'Property not found',
       });
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    if (user.isLocked) {
-      await this.users.logAction(user.id, 'LOGIN_FAIL', ipAddress, {
-        reason: 'Account locked',
-      });
-      throw new ForbiddenException(
-        'Account is locked due to too many failed login attempts.',
-      );
+    await this.users.releaseLegacyAutoLock(user);
+    if (isTemporarilyLocked(user)) {
+      await this.users.logAction(user.id, 'LOGIN_FAIL', ipAddress, { reason: 'Temporarily locked' });
+      throw new ForbiddenException(this.temporaryLockMessage(user));
     }
 
     if (!user.password) {
@@ -162,87 +163,119 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    // For the system admin, a matching hotel is only the session's context (never persisted)
+    const sessionProperty = property;
+    this.assertCanAuthenticate(user, user.role === ROLE.ADMIN ? null : sessionProperty);
+
+    if (user.twoFactorEnabled) {
+      // failCount is only reset once the TOTP step succeeds, so re-entering the password
+      // can't be used to reset the counter between code guesses
+      await this.users.logAction(user.id, 'LOGIN_2FA_REQUIRED', ipAddress, { hotelSlug: dto.hotelSlug });
+      return this.createTwoFactorChallenge(user, sessionProperty);
+    }
+
     await this.users.resetFailedLogin(user.id);
-    const tokens = await this.generateTokens(
-      user.id,
-      user.role,
-      user.propertyId || property?.id || undefined,
-      user.name,
-    );
-    const refreshHash = await bcrypt.hash(tokens.refreshToken, 10);
-    await this.users.setHashedRefreshToken(user.id, refreshHash);
+    return this.completeLogin(user, sessionProperty, ipAddress, dto.hotelSlug);
+  }
 
-    await this.users.logAction(user.id, 'LOGIN_SUCCESS', ipAddress, {
-      role: user.role,
-      hotelSlug: dto.hotelSlug,
-    });
+  /** Second step of a 2FA login: exchanges the challenge token + TOTP code for a session. */
+  async loginWithTwoFactor(challengeToken: string, code: string, ipAddress?: string): Promise<SessionResult> {
+    let payload: TwoFactorChallengePayload;
+    try {
+      payload = await this.jwt.verifyAsync<TwoFactorChallengePayload>(challengeToken, {
+        secret: this.config.get<string>('JWT_ACCESS_SECRET'),
+      });
+    } catch {
+      throw new UnauthorizedException('Phiên xác thực 2FA không hợp lệ hoặc đã hết hạn');
+    }
+    if (payload.purpose !== TWO_FACTOR_PURPOSE || !payload.sub) {
+      throw new UnauthorizedException('Phiên xác thực 2FA không hợp lệ hoặc đã hết hạn');
+    }
 
-    const safe = this.stripSensitive(user);
-    return {
-      user: {
-        ...safe,
-        propertyName: property ? property.name : 'System Administration',
-        propertySlug: property ? property.slug : 'admin',
-      },
-      ...tokens,
-    };
+    const user = await this.users.findOneWithSecrets(payload.sub);
+    if (!user || !user.twoFactorEnabled || !user.twoFactorSecret) {
+      throw new UnauthorizedException('Phiên xác thực 2FA không hợp lệ hoặc đã hết hạn');
+    }
+
+    const contextPropertyId = user.role === ROLE.ADMIN ? payload.pid : user.propertyId;
+    const property = contextPropertyId ? await this.properties.findById(contextPropertyId) : null;
+    this.assertCanAuthenticate(user, user.role === ROLE.ADMIN ? null : property);
+
+    if (!this.verifyTotp(user.twoFactorSecret, code)) {
+      await this.users.handleFailedLogin(user.id);
+      await this.users.logAction(user.id, 'LOGIN_2FA_FAIL', ipAddress, { reason: 'Invalid 2FA code' });
+      throw new UnauthorizedException('Mã xác thực không đúng');
+    }
+
+    await this.users.resetFailedLogin(user.id);
+    return this.completeLogin(user, property, ipAddress, property?.slug ?? undefined);
   }
 
   async refreshTokens(refreshToken: string) {
     if (!refreshToken) throw new ForbiddenException('Refresh token required');
+
+    let payload: JwtPayload;
     try {
-      const payload = await this.jwt.verifyAsync<JwtPayload>(refreshToken, {
+      payload = await this.jwt.verifyAsync<JwtPayload>(refreshToken, {
         secret: this.config.get<string>('JWT_REFRESH_SECRET'),
       });
-      const userRaw = await this.users.findOneRaw(payload.sub);
-      if (!userRaw || !userRaw.hashedRefreshToken) {
-        throw new ForbiddenException('Access denied');
-      }
-      const match = await bcrypt.compare(
-        refreshToken,
-        userRaw.hashedRefreshToken,
-      );
-      if (!match) throw new ForbiddenException('Access denied');
-      const tokens = await this.generateTokens(
-        payload.sub,
-        payload.role,
-        userRaw.propertyId || payload.propertyId,
-        userRaw.name,
-      );
-      const newRefreshHash = await bcrypt.hash(tokens.refreshToken, 10);
-      await this.users.setHashedRefreshToken(payload.sub, newRefreshHash);
-      return tokens;
     } catch {
       throw new ForbiddenException('Invalid refresh token');
     }
-  }
 
-  async logout(userId: string) {
-    await this.users.setHashedRefreshToken(userId, null);
-    return { success: true };
-  }
+    const user = await this.users.findOneWithSecrets(payload.sub);
+    if (!user || !user.hashedRefreshToken) {
+      throw new ForbiddenException('Invalid refresh token');
+    }
+    const match = await bcrypt.compare(refreshToken, user.hashedRefreshToken);
+    if (!match) throw new ForbiddenException('Invalid refresh token');
 
-  async googleLogin(googleProfile: {
-    googleId: string;
-    email: string;
-    firstName: string;
-    lastName: string;
-    picture?: string;
-  }) {
-    const user = await this.users.createOrUpdateGoogleUser(googleProfile);
+    const property =
+      user.role !== ROLE.ADMIN && user.propertyId
+        ? await this.properties.findById(user.propertyId)
+        : null;
+    this.assertCanAuthenticate(user, property);
+
     const tokens = await this.generateTokens(
       user.id,
       user.role,
-      user.propertyId ?? undefined,
+      user.role === ROLE.ADMIN ? payload.propertyId : (user.propertyId ?? undefined),
       user.name,
     );
-    const refreshHash = await bcrypt.hash(tokens.refreshToken, 10);
-    await this.users.setHashedRefreshToken(user.id, refreshHash);
-    const safe = this.stripSensitive(user);
-    return { user: safe, ...tokens };
+    const newRefreshHash = await bcrypt.hash(tokens.refreshToken, 10);
+    await this.users.setHashedRefreshToken(user.id, newRefreshHash);
+    return tokens;
   }
 
-  async verifyGoogleToken(idToken: string) {
+  /**
+   * Works without a valid access token: the refresh token (even if expired) identifies the session
+   * to revoke; a still-valid access token is used as a fallback.
+   */
+  async logout(tokens: { refreshToken?: string; accessToken?: string }) {
+    const userId = await this.resolveLogoutUserId(tokens);
+    if (userId) {
+      await this.users.setHashedRefreshToken(userId, null);
+      await this.users.logAction(userId, 'LOGOUT');
+    }
+    return { success: true };
+  }
+
+  async googleLogin(googleProfile: GoogleLoginProfile): Promise<LoginResult> {
+    if (!googleProfile.emailVerified) {
+      throw new UnauthorizedException('Email Google chưa được xác minh');
+    }
+    const user = await this.users.createOrUpdateGoogleUser(googleProfile);
+    const property = user.propertyId ? await this.properties.findById(user.propertyId) : null;
+    this.assertCanAuthenticate(user, user.role === ROLE.ADMIN ? null : property);
+
+    const sessionProperty = user.role === ROLE.ADMIN ? null : property;
+    if (user.twoFactorEnabled) {
+      return this.createTwoFactorChallenge(user, sessionProperty);
+    }
+    return this.completeLogin(user, sessionProperty, undefined, sessionProperty?.slug ?? undefined);
+  }
+
+  async verifyGoogleToken(idToken: string): Promise<LoginResult> {
     const clientId = this.config.get<string>('GOOGLE_CLIENT_ID');
     if (!clientId || clientId === 'your_google_client_id_here') {
       throw new UnauthorizedException(
@@ -252,32 +285,136 @@ export class AuthService {
 
     const client = new OAuth2Client(clientId);
 
+    let payload: TokenPayload | undefined;
     try {
       const ticket = await client.verifyIdToken({
         idToken,
         audience: clientId,
       });
-
-      const payload = ticket.getPayload();
-      if (!payload) {
-        throw new UnauthorizedException('Invalid Google token');
-      }
-
-      const googleProfile = {
-        googleId: payload.sub,
-        email: payload.email || '',
-        firstName: payload.given_name || '',
-        lastName: payload.family_name || '',
-        picture: payload.picture,
-      };
-
-      return await this.googleLogin(googleProfile);
+      payload = ticket.getPayload();
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       throw new UnauthorizedException(
         'Failed to verify Google token: ' + message,
       );
     }
+    if (!payload) {
+      throw new UnauthorizedException('Invalid Google token');
+    }
+
+    return this.googleLogin({
+      googleId: payload.sub,
+      email: payload.email || '',
+      emailVerified: payload.email_verified === true,
+      firstName: payload.given_name || '',
+      lastName: payload.family_name || '',
+      picture: payload.picture,
+    });
+  }
+
+  private async completeLogin(
+    user: User,
+    property: Property | null,
+    ipAddress?: string,
+    hotelSlug?: string,
+  ): Promise<SessionResult> {
+    const propertyId = user.role === ROLE.ADMIN ? property?.id : (user.propertyId ?? undefined);
+    const tokens = await this.generateTokens(user.id, user.role, propertyId, user.name);
+    const refreshHash = await bcrypt.hash(tokens.refreshToken, 10);
+    await this.users.setHashedRefreshToken(user.id, refreshHash);
+
+    await this.users.logAction(user.id, 'LOGIN_SUCCESS', ipAddress, {
+      role: user.role,
+      hotelSlug,
+    });
+
+    const safe = this.stripSensitive(user);
+    return {
+      user: {
+        ...safe,
+        propertyId: propertyId ?? null,
+        propertyName: property ? property.name : 'System Administration',
+        propertySlug: property ? property.slug : 'admin',
+      },
+      ...tokens,
+    };
+  }
+
+  private async createTwoFactorChallenge(
+    user: User,
+    property: Property | null,
+  ): Promise<TwoFactorRequiredResult> {
+    const challenge: TwoFactorChallengePayload = {
+      sub: user.id,
+      purpose: TWO_FACTOR_PURPOSE,
+      ...(user.role === ROLE.ADMIN && property ? { pid: property.id } : {}),
+    };
+    const challengeToken = await this.jwt.signAsync(challenge, {
+      secret: this.config.get<string>('JWT_ACCESS_SECRET'),
+      expiresIn: TWO_FACTOR_CHALLENGE_TTL,
+    });
+    return { requires2FA: true, challengeToken };
+  }
+
+  /** Same rules as JwtStrategy: no tokens for locked accounts or users of inactive properties. */
+  private assertCanAuthenticate(user: User, property: Property | null) {
+    if (isTemporarilyLocked(user)) {
+      throw new ForbiddenException(this.temporaryLockMessage(user));
+    }
+    if (user.role !== ROLE.ADMIN && user.propertyId) {
+      if (!property || property.id !== user.propertyId) {
+        throw new ForbiddenException('Không tìm thấy khách sạn của tài khoản này');
+      }
+      if (property.status === 'pending') {
+        throw new ForbiddenException('Tài khoản đang chờ quản trị viên phê duyệt. Vui lòng kiên nhẫn chờ đợi.');
+      }
+      if (property.status === 'suspended') {
+        throw new ForbiddenException('Tài khoản khách sạn này đã bị đình chỉ. Vui lòng liên hệ hỗ trợ.');
+      }
+      if (property.status === 'rejected') {
+        throw new ForbiddenException('Yêu cầu đăng ký đã bị từ chối. Vui lòng liên hệ hỗ trợ để biết thêm chi tiết.');
+      }
+    }
+    if (user.isLocked) {
+      throw new ForbiddenException('Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.');
+    }
+  }
+
+  private temporaryLockMessage(user: User) {
+    const remainingMs = user.lockedUntil ? new Date(user.lockedUntil).getTime() - Date.now() : 0;
+    const minutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+    return `Tài khoản tạm thời bị khóa do đăng nhập sai nhiều lần. Vui lòng thử lại sau ${minutes} phút.`;
+  }
+
+  private async resolveLogoutUserId(tokens: {
+    refreshToken?: string;
+    accessToken?: string;
+  }): Promise<string | undefined> {
+    if (tokens.refreshToken) {
+      try {
+        const payload = await this.jwt.verifyAsync<JwtPayload>(tokens.refreshToken, {
+          secret: this.config.get<string>('JWT_REFRESH_SECRET'),
+          ignoreExpiration: true,
+        });
+        const user = await this.users.findOneWithSecrets(payload.sub);
+        if (user?.hashedRefreshToken && (await bcrypt.compare(tokens.refreshToken, user.hashedRefreshToken))) {
+          return user.id;
+        }
+      } catch {
+        // fall through to the access token
+      }
+    }
+    if (tokens.accessToken) {
+      try {
+        const payload = await this.jwt.verifyAsync<JwtPayload>(tokens.accessToken, {
+          secret: this.config.get<string>('JWT_ACCESS_SECRET'),
+        });
+        if (payload.sub && !payload.purpose) return payload.sub;
+      } catch {
+        // invalid or expired: nothing to revoke
+      }
+    }
+    return undefined;
   }
 
   private async generateTokens(
@@ -312,8 +449,12 @@ export class AuthService {
 
   // ── 2FA ──────────────────────────────────────────────────────────────
   async generate2FASecret(userId: string) {
-    const user = await this.users.findOneRaw(userId);
+    const user = await this.users.findOneWithSecrets(userId);
     if (!user) throw new UnauthorizedException();
+    // Re-generating would silently replace the active secret without proving possession of it
+    if (user.twoFactorEnabled) {
+      throw new BadRequestException('2FA đang được bật. Hãy tắt 2FA (bằng mã hiện tại) trước khi tạo mã mới.');
+    }
 
     const secretObj = speakeasy.generateSecret({
       name: `HotelPro (${user.phone ?? user.email ?? userId})`,
@@ -327,34 +468,26 @@ export class AuthService {
   }
 
   async enable2FA(userId: string, token: string) {
-    const user = await this.users.findOneRaw(userId);
+    const user = await this.users.findOneWithSecrets(userId);
     if (!user?.twoFactorSecret) {
       throw new BadRequestException('2FA secret not generated. Call /auth/2fa/generate first.');
     }
-    const valid = speakeasy.totp.verify({
-      secret: user.twoFactorSecret,
-      encoding: 'base32',
-      token,
-      window: 1,
-    });
-    if (!valid) throw new BadRequestException('Invalid 2FA code');
+    if (!this.verifyTotp(user.twoFactorSecret, token)) {
+      throw new BadRequestException('Invalid 2FA code');
+    }
 
     await this.users.set2FAEnabled(userId, true);
     return { success: true };
   }
 
   async disable2FA(userId: string, token: string) {
-    const user = await this.users.findOneRaw(userId);
-    if (!user?.twoFactorEnabled) {
+    const user = await this.users.findOneWithSecrets(userId);
+    if (!user?.twoFactorEnabled || !user.twoFactorSecret) {
       throw new BadRequestException('2FA is not enabled');
     }
-    const valid = speakeasy.totp.verify({
-      secret: user.twoFactorSecret!,
-      encoding: 'base32',
-      token,
-      window: 1,
-    });
-    if (!valid) throw new BadRequestException('Invalid 2FA code');
+    if (!this.verifyTotp(user.twoFactorSecret, token)) {
+      throw new BadRequestException('Invalid 2FA code');
+    }
 
     await this.users.set2FAEnabled(userId, false);
     await this.users.update2FASecret(userId, null);
@@ -362,10 +495,15 @@ export class AuthService {
   }
 
   async verify2FAToken(userId: string, token: string): Promise<boolean> {
-    const user = await this.users.findOneRaw(userId);
+    const user = await this.users.findOneWithSecrets(userId);
     if (!user?.twoFactorEnabled || !user.twoFactorSecret) return false;
+    return this.verifyTotp(user.twoFactorSecret, token);
+  }
+
+  private verifyTotp(secret: string, token: unknown): boolean {
+    if (typeof token !== 'string' || !/^\d{6}$/.test(token)) return false;
     return speakeasy.totp.verify({
-      secret: user.twoFactorSecret,
+      secret,
       encoding: 'base32',
       token,
       window: 1,

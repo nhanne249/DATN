@@ -10,7 +10,12 @@ import {
   UseGuards,
   Req,
   Headers,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request } from 'express';
+import type { IncomingHttpHeaders } from 'http';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -93,7 +98,7 @@ export class OtaController {
   @RequirePermission('entity.channel_manager', 'manage')
   @Roles(...MANAGEMENT_ROLES)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Manual refresh / mark last sync time' })
+  @ApiOperation({ summary: 'Manual refresh: pulls reservations from Channex now' })
   refreshChannel(@Req() req: RequestWithUser, @Param('id') id: string) {
     return this.otaService.refreshChannel(id, req.user);
   }
@@ -157,12 +162,29 @@ export class OtaController {
   }
 
   @Post('webhook')
-  @ApiOperation({ summary: 'Handle OTA/Channex webhook (public — no auth)' })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Handle OTA/Channex webhook (public; x-hmac-signature-256 = HMAC-SHA256 of "<x-hmac-timestamp>.<raw body>" required unless OTA_WEBHOOK_ALLOW_UNSIGNED=true)',
+  })
   processWebhook(
-    @Body() body: any,
-    @Headers('x-channex-signature') channexSig?: string,
-    @Headers('x-ota-signature') otaSig?: string,
+    @Req() req: RawBodyRequest<Request>,
+    @Body() body: unknown,
+    @Headers() headers: IncomingHttpHeaders,
   ) {
-    return this.otaService.processWebhook(body, channexSig || otaSig);
+    const header = (name: string) => {
+      const value = headers[name];
+      return (Array.isArray(value) ? value.join(',') : value) || undefined;
+    };
+    return this.otaService.processWebhook(
+      body,
+      {
+        signature: header('x-hmac-signature-256'),
+        timestamp: header('x-hmac-timestamp'),
+        keys: header('x-hmac-keys-256'),
+        legacySignature: header('x-channex-signature') || header('x-ota-signature'),
+      },
+      req.rawBody,
+    );
   }
 }

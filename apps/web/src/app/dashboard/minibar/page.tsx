@@ -1,5 +1,6 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,9 +25,6 @@ export default function MinibarPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || '';
 
-    const [items, setItems] = useState<any[]>([]);
-    const [transactions, setTransactions] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
     const [search, setSearch] = useState('');
 
     // Item dialog
@@ -37,27 +35,34 @@ export default function MinibarPage() {
     const [txOpen, setTxOpen] = useState(false);
     const [txForm, setTxForm] = useState({ itemId: '', quantity: '1', type: 'CONSUME', roomId: '', note: '' });
 
-    useEffect(() => {
-        if (!propertyId) return;
-        fetchItems();
-        fetchTransactions();
-    }, [propertyId]);
+    const asList = (data: unknown) =>
+        (Array.isArray(data) ? data : (data as { data?: unknown[] } | null)?.data || []) as any[];
 
-    const fetchItems = async () => {
-        setLoading(true);
-        try {
-            const res = await axiosInstance.get('/minibar/items', { params: { propertyId } });
-            setItems(Array.isArray(res.data) ? res.data : res.data?.data || []);
-        } catch { toast.error('Không thể tải danh sách sản phẩm minibar'); }
-        finally { setLoading(false); }
-    };
+    const { data: items = [], isLoading: loading, refetch: refetchItems } = useQuery({
+        queryKey: ['minibar', 'items', propertyId],
+        queryFn: async () => {
+            try {
+                const res = await axiosInstance.get('/minibar/items', { params: { propertyId } });
+                return asList(res.data);
+            } catch (error) {
+                toast.error('Không thể tải danh sách sản phẩm minibar');
+                throw error;
+            }
+        },
+        enabled: !!propertyId,
+    });
 
-    const fetchTransactions = async () => {
-        try {
+    const { data: transactions = [], refetch: refetchTransactions } = useQuery({
+        queryKey: ['minibar', 'transactions', propertyId],
+        queryFn: async () => {
             const res = await axiosInstance.get('/minibar/transactions', { params: { propertyId } });
-            setTransactions(Array.isArray(res.data) ? res.data : res.data?.data || []);
-        } catch { /* silent */ }
-    };
+            return asList(res.data);
+        },
+        enabled: !!propertyId,
+    });
+
+    const fetchItems = () => { void refetchItems(); };
+    const fetchTransactions = () => { void refetchTransactions(); };
 
     const openCreateItem = () => {
         setItemForm({ id: '', name: '', description: '', price: '', unit: 'cái', imageUrl: '' });

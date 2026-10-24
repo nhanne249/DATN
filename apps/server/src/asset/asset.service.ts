@@ -8,6 +8,9 @@ import { UpdateAssetSchemaDto } from './dto/update-asset-schema.dto';
 import { CreateRoomAssetDto } from './dto/create-room-asset.dto';
 import { UpdateRoomAssetDto } from './dto/update-room-asset.dto';
 
+const scoped = (id: string, propertyId?: string) =>
+  propertyId ? { id, propertyId } : { id };
+
 @Injectable()
 export class AssetService {
   constructor(
@@ -26,8 +29,8 @@ export class AssetService {
     });
   }
 
-  async findOneSchema(id: string): Promise<AssetSchema> {
-    const schema = await this.schemaRepo.findOne({ where: { id } });
+  async findOneSchema(id: string, propertyId?: string): Promise<AssetSchema> {
+    const schema = await this.schemaRepo.findOne({ where: scoped(id, propertyId) });
     if (!schema) throw new NotFoundException('Asset schema not found');
     return schema;
   }
@@ -40,14 +43,15 @@ export class AssetService {
   async updateSchema(
     id: string,
     dto: UpdateAssetSchemaDto,
+    propertyId?: string,
   ): Promise<AssetSchema> {
-    const schema = await this.findOneSchema(id);
+    const schema = await this.findOneSchema(id, propertyId);
     Object.assign(schema, dto);
     return this.schemaRepo.save(schema);
   }
 
-  async removeSchema(id: string): Promise<void> {
-    const schema = await this.findOneSchema(id);
+  async removeSchema(id: string, propertyId?: string): Promise<void> {
+    const schema = await this.findOneSchema(id, propertyId);
     await this.schemaRepo.remove(schema);
   }
 
@@ -68,9 +72,9 @@ export class AssetService {
     });
   }
 
-  async findOneRoomAsset(id: string): Promise<RoomAsset> {
+  async findOneRoomAsset(id: string, propertyId?: string): Promise<RoomAsset> {
     const asset = await this.roomAssetRepo.findOne({
-      where: { id },
+      where: scoped(id, propertyId),
       relations: ['schema'],
     });
     if (!asset) throw new NotFoundException('Room asset not found');
@@ -85,14 +89,15 @@ export class AssetService {
   async updateRoomAsset(
     id: string,
     dto: UpdateRoomAssetDto,
+    propertyId?: string,
   ): Promise<RoomAsset> {
-    const asset = await this.findOneRoomAsset(id);
+    const asset = await this.findOneRoomAsset(id, propertyId);
     Object.assign(asset, dto);
     return this.roomAssetRepo.save(asset);
   }
 
-  async removeRoomAsset(id: string): Promise<void> {
-    const asset = await this.findOneRoomAsset(id);
+  async removeRoomAsset(id: string, propertyId?: string): Promise<void> {
+    const asset = await this.findOneRoomAsset(id, propertyId);
     await this.roomAssetRepo.remove(asset);
   }
 

@@ -11,7 +11,20 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { SettingsService } from './settings.service';
-import { CreatePrintTemplateDto } from './dto/settings.dto';
+import {
+  CreateBankAccountDto,
+  CreateBookingSourceDto,
+  CreateCategoryDto,
+  CreateLabelDto,
+  CreatePaymentMethodDto,
+  CreatePrintTemplateDto,
+  UpdateBankAccountDto,
+  UpdateBookingSourceDto,
+  UpdateCategoryDto,
+  UpdateLabelDto,
+  UpdatePaymentMethodDto,
+  UpdatePrintTemplateDto,
+} from './dto/settings.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { PropertyAccessGuard } from '../auth/guards/property-access.guard';
@@ -20,6 +33,10 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { RequirePermission } from '../auth/decorators/require-permission.decorator';
 import { MANAGEMENT_ROLES } from '../auth/constants/role-groups.constant';
 
+/*
+ * Update/delete routes scope the record by the propertyId the PropertyAccessGuard
+ * validated (query first, then body — the same order the guard checks).
+ */
 @ApiTags('Settings')
 @Controller('settings')
 @ApiBearerAuth()
@@ -39,9 +56,7 @@ export class SettingsController {
 
   @Post('categories')
   @RequirePermission('entity.permission', 'create')
-  createCategory(
-    @Body() dto: { name: string; type?: string; propertyId: string },
-  ) {
+  createCategory(@Body() dto: CreateCategoryDto) {
     return this.settingsService.createCategory(dto);
   }
 
@@ -49,15 +64,20 @@ export class SettingsController {
   @RequirePermission('entity.permission', 'update')
   updateCategory(
     @Param('id') id: string,
-    @Body() dto: { name?: string; type?: string },
+    @Body() dto: UpdateCategoryDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updateCategory(id, dto);
+    return this.settingsService.updateCategory(id, dto, queryPropertyId || bodyPropertyId);
   }
 
   @Delete('categories/:id')
   @RequirePermission('entity.permission', 'delete')
-  removeCategory(@Param('id') id: string) {
-    return this.settingsService.removeCategory(id);
+  removeCategory(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.settingsService.removeCategory(id, propertyId);
   }
 
   @Get('print-templates')
@@ -88,15 +108,20 @@ export class SettingsController {
   @RequirePermission('entity.permission', 'update')
   updatePrintTemplate(
     @Param('id') id: string,
-    @Body() dto: Partial<CreatePrintTemplateDto>,
+    @Body() dto: UpdatePrintTemplateDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updatePrintTemplate(id, dto);
+    return this.settingsService.updatePrintTemplate(id, dto, queryPropertyId || bodyPropertyId);
   }
 
   @Delete('print-templates/:id')
   @RequirePermission('entity.permission', 'delete')
-  removePrintTemplate(@Param('id') id: string) {
-    return this.settingsService.removePrintTemplate(id);
+  removePrintTemplate(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.settingsService.removePrintTemplate(id, propertyId);
   }
 
   // ===== PAYMENT METHODS =====
@@ -108,7 +133,7 @@ export class SettingsController {
 
   @Post('payment-methods')
   @RequirePermission('entity.permission', 'create')
-  createPaymentMethod(@Body() dto: { name: string; propertyId: string }) {
+  createPaymentMethod(@Body() dto: CreatePaymentMethodDto) {
     return this.settingsService.createPaymentMethod(dto);
   }
 
@@ -116,15 +141,20 @@ export class SettingsController {
   @RequirePermission('entity.permission', 'update')
   updatePaymentMethod(
     @Param('id') id: string,
-    @Body() dto: { name?: string; isActive?: boolean },
+    @Body() dto: UpdatePaymentMethodDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updatePaymentMethod(id, dto);
+    return this.settingsService.updatePaymentMethod(id, dto, queryPropertyId || bodyPropertyId);
   }
 
   @Delete('payment-methods/:id')
   @RequirePermission('entity.permission', 'delete')
-  removePaymentMethod(@Param('id') id: string) {
-    return this.settingsService.removePaymentMethod(id);
+  removePaymentMethod(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.settingsService.removePaymentMethod(id, propertyId);
   }
 
   // ===== BANK ACCOUNTS =====
@@ -136,7 +166,7 @@ export class SettingsController {
 
   @Post('bank-accounts')
   @RequirePermission('entity.permission', 'create')
-  createBankAccount(@Body() dto: { bankName: string; accountNumber: string; accountName: string; branch?: string; isDefault?: boolean; propertyId: string }) {
+  createBankAccount(@Body() dto: CreateBankAccountDto) {
     return this.settingsService.createBankAccount(dto);
   }
 
@@ -144,15 +174,20 @@ export class SettingsController {
   @RequirePermission('entity.permission', 'update')
   updateBankAccount(
     @Param('id') id: string,
-    @Body() dto: { bankName?: string; accountNumber?: string; accountName?: string; branch?: string; isDefault?: boolean },
+    @Body() dto: UpdateBankAccountDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updateBankAccount(id, dto);
+    return this.settingsService.updateBankAccount(id, dto, queryPropertyId || bodyPropertyId);
   }
 
   @Delete('bank-accounts/:id')
   @RequirePermission('entity.permission', 'delete')
-  removeBankAccount(@Param('id') id: string) {
-    return this.settingsService.removeBankAccount(id);
+  removeBankAccount(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.settingsService.removeBankAccount(id, propertyId);
   }
 
   // ===== BOOKING SOURCES =====
@@ -164,7 +199,7 @@ export class SettingsController {
 
   @Post('sources')
   @RequirePermission('entity.permission', 'create')
-  createBookingSource(@Body() dto: { name: string; type?: string; propertyId: string }) {
+  createBookingSource(@Body() dto: CreateBookingSourceDto) {
     return this.settingsService.createBookingSource(dto);
   }
 
@@ -172,15 +207,20 @@ export class SettingsController {
   @RequirePermission('entity.permission', 'update')
   updateBookingSource(
     @Param('id') id: string,
-    @Body() dto: { name?: string; type?: string; isActive?: boolean },
+    @Body() dto: UpdateBookingSourceDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updateBookingSource(id, dto);
+    return this.settingsService.updateBookingSource(id, dto, queryPropertyId || bodyPropertyId);
   }
 
   @Delete('sources/:id')
   @RequirePermission('entity.permission', 'delete')
-  removeBookingSource(@Param('id') id: string) {
-    return this.settingsService.removeBookingSource(id);
+  removeBookingSource(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.settingsService.removeBookingSource(id, propertyId);
   }
 
   // ===== LABELS =====
@@ -192,7 +232,7 @@ export class SettingsController {
 
   @Post('labels')
   @RequirePermission('entity.permission', 'create')
-  createLabel(@Body() dto: { name: string; color?: string; propertyId: string }) {
+  createLabel(@Body() dto: CreateLabelDto) {
     return this.settingsService.createLabel(dto);
   }
 
@@ -200,15 +240,19 @@ export class SettingsController {
   @RequirePermission('entity.permission', 'update')
   updateLabel(
     @Param('id') id: string,
-    @Body() dto: { name?: string; color?: string },
+    @Body() dto: UpdateLabelDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updateLabel(id, dto);
+    return this.settingsService.updateLabel(id, dto, queryPropertyId || bodyPropertyId);
   }
 
   @Delete('labels/:id')
   @RequirePermission('entity.permission', 'delete')
-  removeLabel(@Param('id') id: string) {
-    return this.settingsService.removeLabel(id);
+  removeLabel(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.settingsService.removeLabel(id, propertyId);
   }
 }
-

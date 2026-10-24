@@ -24,11 +24,11 @@ export default function RoomDetailPage() {
   const params = useParams();
   const router = useRouter();
   const roomId = params.id as string;
-  const { activePropertyId } = useAuthStore();
+  const { activePropertyId, user } = useAuthStore();
   const propertyId = activePropertyId || '';
 
   const { data: room, isLoading, refetch } = useQuery({
-    queryKey: ['room', roomId],
+    queryKey: ['room', roomId, user?.id, propertyId],
     queryFn: () => roomService.getRoom(roomId).then((r) => r.data),
     enabled: !!roomId,
   });

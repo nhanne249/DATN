@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -18,10 +19,14 @@ import {
 } from '@nestjs/swagger';
 import { BookingService } from './booking.service';
 import { CreateBookingDto } from './dto/create-booking.dto';
-import { UpdateBookingDto } from './dto/update-booking.dto';
+import { CancelBookingDto, UpdateBookingDto } from './dto/update-booking.dto';
 import { CreatePaymentDto } from './dto/create-payment.dto';
-import { CreateServiceUsageDto } from './dto/create-service-usage.dto';
+import {
+  CreateServiceUsageDto,
+  UpdateServiceUsageDto,
+} from './dto/create-service-usage.dto';
 import { Booking } from './entities/booking.entity';
+import { ScopedPropertyId } from './scoped-property-id.decorator';
 import { AuditLog } from '../audit-log/decorators/audit-log.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -49,7 +54,11 @@ export class BookingController {
   }
 
   @Get()
-  @ApiOperation({ summary: 'Get all bookings' })
+  @ApiOperation({
+    summary: 'Get all bookings',
+    description:
+      'With startDate and/or endDate: every booking whose stay overlaps the range (limit ignored). Date-only values are whole Vietnam days.',
+  })
   @ApiQuery({ name: 'propertyId', required: false })
   @ApiQuery({ name: 'startDate', required: false })
   @ApiQuery({ name: 'endDate', required: false })
@@ -73,65 +82,97 @@ export class BookingController {
   @Get('service-usages/:bookingId')
   @ApiOperation({ summary: 'Get service usages by booking' })
   @RequirePermission('entity.booking', 'view')
-  findServiceUsages(@Param('bookingId') bookingId: string) {
-    return this.bookingService.findServiceUsages(bookingId);
+  findServiceUsages(
+    @Param('bookingId', ParseUUIDPipe) bookingId: string,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.bookingService.findServiceUsages(bookingId, propertyId);
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'Get a booking by ID' })
   @ApiResponse({ status: 200, type: Booking })
   @RequirePermission('entity.booking', 'view')
-  findOne(@Param('id') id: string) {
-    return this.bookingService.findOne(id);
+  findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.bookingService.findOne(id, propertyId);
   }
 
   @Patch(':id')
   @AuditLog('UPDATE_BOOKING')
-  @ApiOperation({ summary: 'Update a booking' })
+  @ApiOperation({
+    summary: 'Update a booking (dates, room, status, guest, occupancy, notes)',
+  })
   @ApiResponse({ status: 200, type: Booking })
   @RequirePermission('entity.booking', 'update')
-  update(@Param('id') id: string, @Body() dto: UpdateBookingDto) {
-    return this.bookingService.update(id, dto);
+  update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateBookingDto,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.bookingService.update(id, dto, propertyId);
   }
 
   @Delete(':id')
   @AuditLog('DELETE_BOOKING')
-  @ApiOperation({ summary: 'Delete a booking' })
+  @ApiOperation({
+    summary: 'Delete a PENDING / CANCELLED booking without payments',
+  })
   @ApiResponse({ status: 200, description: 'Booking deleted successfully' })
   @RequirePermission('entity.booking', 'delete')
-  remove(@Param('id') id: string) {
-    return this.bookingService.remove(id);
+  remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.bookingService.remove(id, propertyId);
   }
 
   @Post(':id/payments')
   @AuditLog('ADD_BOOKING_PAYMENT')
   @ApiOperation({ summary: 'Add a payment to a booking' })
   @RequirePermission('entity.booking', 'update')
-  addPayment(@Param('id') id: string, @Body() dto: CreatePaymentDto) {
-    return this.bookingService.addPayment(id, dto);
+  addPayment(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CreatePaymentDto,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.bookingService.addPayment(id, dto, propertyId);
   }
 
   @Post(':id/service-usages')
   @AuditLog('ADD_SERVICE_USAGE')
   @ApiOperation({ summary: 'Add a service usage to a booking' })
   @RequirePermission('entity.booking', 'update')
-  addServiceUsage(@Param('id') id: string, @Body() dto: CreateServiceUsageDto) {
-    return this.bookingService.addServiceUsage(id, dto);
+  addServiceUsage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CreateServiceUsageDto,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.bookingService.addServiceUsage(id, dto, propertyId);
   }
 
   @Get(':id/minibar')
   @ApiOperation({ summary: 'Get minibar consumption for a booking' })
   @RequirePermission('entity.booking', 'view')
-  getMinibar(@Param('id') id: string) {
-    return this.bookingService.getMinibarForBooking(id);
+  getMinibar(
+    @Param('id', ParseUUIDPipe) id: string,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.bookingService.getMinibarForBooking(id, propertyId);
   }
 
   @Post(':id/cancel')
   @AuditLog('CANCEL_BOOKING')
   @ApiOperation({ summary: 'Cancel a booking' })
   @RequirePermission('entity.booking', 'update')
-  cancel(@Param('id') id: string, @Body() dto: { reason?: string }) {
-    return this.bookingService.cancelBooking(id, dto?.reason);
+  cancel(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CancelBookingDto,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.bookingService.cancelBooking(id, dto?.reason, propertyId);
   }
 
   @Patch('service-usages/:id')
@@ -139,17 +180,21 @@ export class BookingController {
   @ApiOperation({ summary: 'Update a service usage' })
   @RequirePermission('entity.booking', 'update')
   updateServiceUsage(
-    @Param('id') id: string,
-    @Body() dto: { quantity?: number; unitPrice?: number; note?: string },
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateServiceUsageDto,
+    @ScopedPropertyId() propertyId?: string,
   ) {
-    return this.bookingService.updateServiceUsage(id, dto);
+    return this.bookingService.updateServiceUsage(id, dto, propertyId);
   }
 
   @Delete('service-usages/:id')
   @AuditLog('DELETE_SERVICE_USAGE')
   @ApiOperation({ summary: 'Delete a service usage' })
   @RequirePermission('entity.booking', 'delete')
-  removeServiceUsage(@Param('id') id: string) {
-    return this.bookingService.removeServiceUsage(id);
+  removeServiceUsage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.bookingService.removeServiceUsage(id, propertyId);
   }
 }

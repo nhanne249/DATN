@@ -1,19 +1,26 @@
 'use client';
-import { useState, useEffect } from 'react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { format } from 'date-fns';
-import { vi } from 'date-fns/locale';
-import { FileText, Printer, Download, CreditCard, Clock, User, Home } from 'lucide-react';
+import { useState } from 'react';
+import { Card, CardContent } from '@/components/ui/card';
+import { format, differenceInCalendarDays } from 'date-fns';
+import { FileText, Printer, CreditCard, Clock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuthStore } from '@/store/use-auth-store';
 import { useBookings, useBooking } from '@/features/bookings/hooks/use-bookings';
-import { Skeleton } from '@/components/ui/skeleton';
+import { getBookingBill } from '@/features/bookings/services/booking.service';
+import { useProperty } from '@/features/settings/hooks/use-settings';
+import { toNumber, formatMoney } from '@/lib/format';
 
 export default function InvoicesPage() {
     const { activePropertyId: propertyId } = useAuthStore();
     const { data: bookings = [], isLoading: loading } = useBookings(propertyId || '');
     const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
     const { data: selectedInvoice } = useBooking(selectedInvoiceId || '');
+    const { data: property } = useProperty(propertyId || '');
+    // Server totalAmount = rooms + services + minibar / laundry / rental: the lines below add up to it.
+    const bill = getBookingBill(selectedInvoice);
+    const nights = selectedInvoice
+        ? Math.max(1, differenceInCalendarDays(new Date(selectedInvoice.checkOut), new Date(selectedInvoice.checkIn)))
+        : 1;
 
     const handlePrint = () => {
         window.print();
@@ -52,7 +59,7 @@ export default function InvoicesPage() {
                                     <div className="text-sm text-gray-600">Khách: {booking.guest?.name || 'Walk-in'}</div>
                                     <div className="text-xs text-gray-400 mt-1 flex justify-between items-center">
                                         <span>{format(new Date(booking.createdAt), 'dd/MM/yyyy')}</span>
-                                        <span className="font-semibold text-gray-700">{booking.totalAmount.toLocaleString('vi-VN')} đ</span>
+                                        <span className="font-semibold text-gray-700">{formatMoney(booking.totalAmount)} đ</span>
                                     </div>
                                 </CardContent>
                             </Card>
@@ -85,11 +92,11 @@ export default function InvoicesPage() {
                                     </div>
                                 </div>
                                 <div className="text-right">
-                                    <h2 className="text-xl font-bold text-orange-600 mb-1">GOHOST SYSTEM</h2>
+                                    <h2 className="text-xl font-bold text-orange-600 mb-1">{property?.name || ''}</h2>
                                     <div className="text-sm text-gray-400">
-                                        <div>Số 1, Đường Lê Duẩn, Quận 1</div>
-                                        <div>Thành phố Hồ Chí Minh, Việt Nam</div>
-                                        <div>SĐT: 0123.456.789</div>
+                                        {property?.address && <div>{property.address}</div>}
+                                        {property?.phone && <div>SĐT: {property.phone}</div>}
+                                        {property?.email && <div>Email: {property.email}</div>}
                                     </div>
                                 </div>
                             </div>
@@ -135,25 +142,22 @@ export default function InvoicesPage() {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {(selectedInvoice?.bookingRooms?.length ?? 0) > 0 ? selectedInvoice.bookingRooms?.map((br: any) => {
-                                        const roomNights = Math.max(1, Math.ceil((new Date(br.checkOut).getTime() - new Date(br.checkIn).getTime()) / (1000 * 3600 * 24)));
-                                        return (
-                                            <tr key={br.id} className="border-b border-zinc-100">
-                                                <td className="py-3 px-3">
-                                                    <div className="font-bold text-zinc-800">{br.room?.roomNumber || br.room?.name || 'Chưa gán phòng'}</div>
-                                                    <div className="text-xs text-gray-400">{br.roomType?.name}</div>
-                                                </td>
-                                                <td className="py-3 px-3 text-center">{roomNights} đêm</td>
-                                                <td className="py-3 px-3 text-right">{br.price.toLocaleString('vi-VN')}</td>
-                                                <td className="py-3 px-3 text-right font-semibold text-zinc-800">{(br.price * roomNights).toLocaleString('vi-VN')}</td>
-                                            </tr>
-                                        );
-                                    }) : (
+                                    {(selectedInvoice?.bookingRooms?.length ?? 0) > 0 ? selectedInvoice.bookingRooms?.map((br: any) => (
+                                        <tr key={br.id} className="border-b border-zinc-100">
+                                            <td className="py-3 px-3">
+                                                <div className="font-bold text-zinc-800">{br.room?.roomNumber || br.room?.name || 'Chưa gán phòng'}</div>
+                                                <div className="text-xs text-gray-400">{br.roomType?.name}</div>
+                                            </td>
+                                            <td className="py-3 px-3 text-center">{nights} đêm</td>
+                                            <td className="py-3 px-3 text-right">{formatMoney(br.price)}</td>
+                                            <td className="py-3 px-3 text-right font-semibold text-zinc-800">{formatMoney(toNumber(br.price) * nights)}</td>
+                                        </tr>
+                                    )) : (
                                         <tr>
-                                            <td className="py-3 px-3">Phòng tiêu chuẩn</td>
-                                            <td className="py-3 px-3 text-center">{selectedInvoice.nights || 1} đêm</td>
-                                            <td className="py-3 px-3 text-right">0</td>
-                                            <td className="py-3 px-3 text-right font-semibold">0</td>
+                                            <td className="py-3 px-3">Tiền phòng (chưa gán phòng)</td>
+                                            <td className="py-3 px-3 text-center">{nights} đêm</td>
+                                            <td className="py-3 px-3 text-right">{formatMoney(bill.roomCharge / nights)}</td>
+                                            <td className="py-3 px-3 text-right font-semibold">{formatMoney(bill.roomCharge)}</td>
                                         </tr>
                                     )}
                                 </tbody>
@@ -171,14 +175,24 @@ export default function InvoicesPage() {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {(selectedInvoice?.serviceUsages?.length ?? 0) > 0 ? selectedInvoice.serviceUsages?.map((usage: any) => (
+                                    {selectedInvoice.serviceUsages?.map((usage: any) => (
                                         <tr key={usage.id} className="border-b border-zinc-100">
                                             <td className="py-3 px-3 font-medium text-zinc-800">{usage.service?.name}</td>
                                             <td className="py-3 px-3 text-center">{usage.quantity}</td>
-                                            <td className="py-3 px-3 text-right">{usage.unitPrice.toLocaleString('vi-VN')}</td>
-                                            <td className="py-3 px-3 text-right font-semibold text-zinc-800">{usage.amount.toLocaleString('vi-VN')}</td>
+                                            <td className="py-3 px-3 text-right">{formatMoney(usage.unitPrice)}</td>
+                                            <td className="py-3 px-3 text-right font-semibold text-zinc-800">{formatMoney(usage.amount)}</td>
                                         </tr>
-                                    )) : (
+                                    ))}
+                                    {/* Minibar / laundry / rental charges billed on the booking (included in the total) */}
+                                    {bill.extraLines.map((line) => (
+                                        <tr key={line.key} className="border-b border-zinc-100">
+                                            <td className="py-3 px-3 font-medium text-zinc-800">{line.label}</td>
+                                            <td className="py-3 px-3 text-center">—</td>
+                                            <td className="py-3 px-3 text-right">—</td>
+                                            <td className="py-3 px-3 text-right font-semibold text-zinc-800">{formatMoney(line.amount)}</td>
+                                        </tr>
+                                    ))}
+                                    {(selectedInvoice.serviceUsages?.length ?? 0) === 0 && bill.extraLines.length === 0 && (
                                         <tr>
                                             <td colSpan={4} className="py-4 px-3 text-center text-gray-400 italic">Không sử dụng dịch vụ bổ sung nào.</td>
                                         </tr>
@@ -201,7 +215,7 @@ export default function InvoicesPage() {
                                         <tr key={payment.id} className="border-b border-zinc-100">
                                             <td className="py-3 px-3 text-gray-300">{format(new Date(payment.createdAt), 'dd/MM/yyyy HH:mm')}</td>
                                             <td className="py-3 px-3 text-gray-300 uppercase font-medium">{payment.method}</td>
-                                            <td className="py-3 px-3 text-right font-semibold text-emerald-600">{payment.amount.toLocaleString('vi-VN')}</td>
+                                            <td className="py-3 px-3 text-right font-semibold text-emerald-600">{formatMoney(payment.amount)}</td>
                                         </tr>
                                     )) : (
                                         <tr>
@@ -209,11 +223,11 @@ export default function InvoicesPage() {
                                         </tr>
                                     )}
                                     {/* Display manual advance payment if passed as paidAmount without tracking in Payments table */}
-                                    {selectedInvoice.paidAmount > 0 && (!selectedInvoice.payments || selectedInvoice.payments.length === 0) && (
+                                    {toNumber(selectedInvoice.paidAmount) > 0 && (!selectedInvoice.payments || selectedInvoice.payments.length === 0) && (
                                         <tr className="border-b border-zinc-100">
                                             <td className="py-3 px-3 text-gray-300">{format(new Date(selectedInvoice.createdAt), 'dd/MM/yyyy HH:mm')}</td>
                                             <td className="py-3 px-3 text-gray-300 font-medium">Khách trả trước / Cọc</td>
-                                            <td className="py-3 px-3 text-right font-semibold text-emerald-600">{selectedInvoice.paidAmount.toLocaleString('vi-VN')}</td>
+                                            <td className="py-3 px-3 text-right font-semibold text-emerald-600">{formatMoney(selectedInvoice.paidAmount)}</td>
                                         </tr>
                                     )}
                                 </tbody>
@@ -224,15 +238,15 @@ export default function InvoicesPage() {
                                 <div className="w-full md:w-1/2 lg:w-1/3 space-y-3 border-t-2 border-zinc-200 pt-4">
                                     <div className="flex justify-between text-gray-400">
                                         <span>Tổng cấu thành:</span>
-                                        <strong>{selectedInvoice.totalAmount.toLocaleString('vi-VN')} VND</strong>
+                                        <strong>{formatMoney(selectedInvoice.totalAmount)} VND</strong>
                                     </div>
                                     <div className="flex justify-between text-emerald-600">
                                         <span>Đã thanh toán:</span>
-                                        <strong>{selectedInvoice.paidAmount.toLocaleString('vi-VN')} VND</strong>
+                                        <strong>{formatMoney(selectedInvoice.paidAmount)} VND</strong>
                                     </div>
                                     <div className="flex justify-between text-xl font-bold text-orange-600 border-t border-zinc-200 pt-3">
                                         <span>CẦN THANH TOÁN:</span>
-                                        <span>{Math.max(0, selectedInvoice.totalAmount - selectedInvoice.paidAmount).toLocaleString('vi-VN')} VND</span>
+                                        <span>{formatMoney(selectedInvoice.remainingAmount ?? Math.max(0, toNumber(selectedInvoice.totalAmount) - toNumber(selectedInvoice.paidAmount)))} VND</span>
                                     </div>
                                 </div>
                             </div>

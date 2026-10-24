@@ -6,6 +6,7 @@ import {
   UpdateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Booking } from '../../booking/entities/booking.entity';
@@ -28,6 +29,8 @@ export enum PaymentStatus {
 }
 
 @Entity('payments')
+@Index(['propertyId', 'createdAt'])
+@Index(['bookingId'])
 export class Payment {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')
@@ -65,8 +68,9 @@ export class Payment {
   @Column()
   bookingId: string;
 
+  // NO ACTION: payments are financial history; BookingService only deletes unpaid bookings
   @ManyToOne(() => Booking, (booking: Booking) => booking.payments, {
-    onDelete: 'CASCADE',
+    onDelete: 'NO ACTION',
   })
   @JoinColumn({ name: 'bookingId' })
   booking: Booking;

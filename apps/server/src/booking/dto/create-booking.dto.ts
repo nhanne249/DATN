@@ -2,80 +2,107 @@ import { ApiProperty } from '@nestjs/swagger';
 import {
   IsString,
   IsOptional,
-  IsEnum,
+  IsIn,
   IsDateString,
   IsNumber,
+  IsInt,
   IsArray,
+  IsUUID,
+  ArrayMaxSize,
+  Max,
+  MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { BookingStatus } from '../entities/booking.entity';
 
-class BookingRoomDto {
+export const CREATABLE_BOOKING_STATUSES = [
+  BookingStatus.PENDING,
+  BookingStatus.CONFIRMED,
+  BookingStatus.CHECKED_IN,
+];
+
+export class BookingRoomDto {
   @ApiProperty()
-  @IsString()
+  @IsUUID()
   roomId: string;
 
-  @ApiProperty()
-  @IsNumber()
+  @ApiProperty({ description: 'Nightly price' })
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
   priceAtBooking: number;
 }
 
 export class CreateBookingDto {
-  @ApiProperty({ example: 'BK-001' })
+  @ApiProperty({ required: false, description: 'Generated when omitted' })
   @IsString()
   @IsOptional()
+  @MaxLength(50)
   bookingCode?: string;
 
   @ApiProperty()
   @IsDateString()
-  checkIn: Date;
+  checkIn: string;
 
   @ApiProperty()
   @IsDateString()
-  checkOut: Date;
+  checkOut: string;
 
-  @ApiProperty({ enum: BookingStatus, default: BookingStatus.CONFIRMED })
-  @IsEnum(BookingStatus)
+  @ApiProperty({
+    enum: CREATABLE_BOOKING_STATUSES,
+    default: BookingStatus.CONFIRMED,
+  })
+  @IsIn(CREATABLE_BOOKING_STATUSES)
   @IsOptional()
   status?: BookingStatus;
 
   @ApiProperty({ default: 1 })
-  @IsNumber()
+  @IsInt()
+  @Min(0)
+  @Max(100)
   @IsOptional()
   adults?: number;
 
   @ApiProperty({ default: 0 })
-  @IsNumber()
+  @IsInt()
+  @Min(0)
+  @Max(100)
   @IsOptional()
   children?: number;
 
   @ApiProperty({ default: 0 })
-  @IsNumber()
+  @IsInt()
+  @Min(0)
+  @Max(100)
   @IsOptional()
   infants?: number;
 
   @ApiProperty({ required: false })
   @IsString()
   @IsOptional()
+  @MaxLength(2000)
   notes?: string;
 
   @ApiProperty({ required: false })
   @IsString()
   @IsOptional()
+  @MaxLength(100)
   source?: string;
 
   @ApiProperty()
-  @IsString()
+  @IsUUID()
   guestId: string;
 
   @ApiProperty()
-  @IsString()
+  @IsUUID()
   propertyId: string;
 
-  @ApiProperty({ type: [BookingRoomDto] })
+  @ApiProperty({ type: [BookingRoomDto], required: false })
+  @IsOptional()
   @IsArray()
+  @ArrayMaxSize(50)
   @ValidateNested({ each: true })
   @Type(() => BookingRoomDto)
-  rooms: BookingRoomDto[];
+  rooms?: BookingRoomDto[];
 }

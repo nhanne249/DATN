@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { useForm } from 'react-hook-form';
+import { format } from 'date-fns';
 import {
     Dialog,
     DialogContent,
@@ -55,7 +56,7 @@ export function ExpenseModal({
             category: 'Khác',
             description: '',
             amount: 0,
-            date: new Date().toISOString().split('T')[0],
+            date: format(new Date(), 'yyyy-MM-dd'),
             isRecurring: false,
             propertyId,
         },
@@ -67,9 +68,9 @@ export function ExpenseModal({
         if (expense) {
             reset({
                 ...expense,
-                date: new Date(expense.date).toISOString().split('T')[0],
-                recurringEndDate: expense.recurringEndDate 
-                    ? new Date(expense.recurringEndDate).toISOString().split('T')[0] 
+                date: format(new Date(expense.date), 'yyyy-MM-dd'),
+                recurringEndDate: expense.recurringEndDate
+                    ? format(new Date(expense.recurringEndDate), 'yyyy-MM-dd')
                     : undefined,
             });
         } else {
@@ -78,7 +79,7 @@ export function ExpenseModal({
                 category: 'Khác',
                 description: '',
                 amount: 0,
-                date: new Date().toISOString().split('T')[0],
+                date: format(new Date(), 'yyyy-MM-dd'),
                 isRecurring: false,
                 propertyId,
             });

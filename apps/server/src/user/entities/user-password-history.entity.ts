@@ -17,7 +17,7 @@ export class UserPasswordHistory {
   @JoinColumn({ name: 'userId' })
   user: User;
 
-  @Column({ type: 'varchar' })
+  @Column({ type: 'varchar', select: false })
   passwordHash: string;
 
   @CreateDateColumn()

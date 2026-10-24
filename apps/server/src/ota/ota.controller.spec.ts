@@ -3,9 +3,9 @@ import { ROLE } from '../user/enum/role';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { PropertyAccessGuard } from '../auth/guards/property-access.guard';
+import { PermissionGuard } from '../auth/guards/permission.guard';
 import { OtaController } from './ota.controller';
 import { OtaService } from './ota.service';
-import { DataSource } from 'typeorm';
 
 describe('OtaController', () => {
   let controller: OtaController;
@@ -24,24 +24,32 @@ describe('OtaController', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    const allow = { canActivate: jest.fn(() => true) };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [OtaController],
-      providers: [
-        { provide: OtaService, useValue: otaServiceMock },
-        { provide: JwtAuthGuard, useValue: { canActivate: jest.fn(() => true) } },
-        { provide: RolesGuard, useValue: { canActivate: jest.fn(() => true) } },
-        { provide: PropertyAccessGuard, useValue: { canActivate: jest.fn(() => true) } },
-        { provide: DataSource, useValue: { getRepository: jest.fn() } },
-      ],
-    }).compile();
+      providers: [{ provide: OtaService, useValue: otaServiceMock }],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue(allow)
+      .overrideGuard(RolesGuard)
+      .useValue(allow)
+      .overrideGuard(PropertyAccessGuard)
+      .useValue(allow)
+      .overrideGuard(PermissionGuard)
+      .useValue(allow)
+      .compile();
 
     controller = module.get<OtaController>(OtaController);
   });
 
   it('passes user context into service for property-scoped listing', async () => {
     const req: any = {
-      user: { id: 'user-1', role: ROLE.INTERNAL_USER, propertyId: 'property-1' },
+      user: {
+        id: 'user-1',
+        role: ROLE.INTERNAL_USER,
+        propertyId: 'property-1',
+      },
     };
     otaServiceMock.findAllChannels.mockResolvedValue([]);
 
@@ -53,20 +61,73 @@ describe('OtaController', () => {
     );
   });
 
-  it('forwards webhook signature header to service', async () => {
+  it('forwards the Channex x-hmac-* headers and the raw body bytes to the service', async () => {
     const payload = {
-      channelType: 'channex',
-      reservationId: 'RES-1',
-      externalRoomId: 'ROOM-1',
-      status: 'CONFIRMED',
+      event: 'booking_new',
+      payload: {
+        booking_id: 'B-1',
+        revision_id: 'rev-1',
+        property_id: 'chx-1',
+      },
+      property_id: 'chx-1',
     };
+    const rawBody = Buffer.from(JSON.stringify(payload));
     otaServiceMock.processWebhook.mockResolvedValue({ success: true });
 
-    await controller.processWebhook(payload, 'sha256=test-signature');
+    await controller.processWebhook({ rawBody } as any, payload, {
+      'x-hmac-signature-256': 'abc, def',
+      'x-hmac-timestamp': '1761350400',
+      'x-hmac-keys-256': 'key-1,key-2',
+    });
 
     expect(otaServiceMock.processWebhook).toHaveBeenCalledWith(
       payload,
-      'sha256=test-signature',
+      {
+        signature: 'abc, def',
+        timestamp: '1761350400',
+        keys: 'key-1,key-2',
+        legacySignature: undefined,
+      },
+      rawBody,
     );
+  });
+
+  it('still reads the legacy x-channex-signature / x-ota-signature headers', async () => {
+    otaServiceMock.processWebhook.mockResolvedValue({ success: true });
+
+    await controller.processWebhook(
+      { rawBody: Buffer.from('{}') } as any,
+      {},
+      {
+        'x-ota-signature': 'sha256=ota',
+      },
+    );
+    await controller.processWebhook(
+      { rawBody: Buffer.from('{}') } as any,
+      {},
+      {
+        'x-channex-signature': 'sha256=chx',
+        'x-ota-signature': 'sha256=ota',
+      },
+    );
+
+    expect(
+      otaServiceMock.processWebhook.mock.calls.map((call) => call[1]),
+    ).toEqual([
+      expect.objectContaining({
+        signature: undefined,
+        legacySignature: 'sha256=ota',
+      }),
+      expect.objectContaining({ legacySignature: 'sha256=chx' }),
+    ]);
+  });
+
+  it('answers webhooks with 200 (not 201)', () => {
+    expect(
+      Reflect.getMetadata(
+        '__httpCode__',
+        OtaController.prototype.processWebhook,
+      ),
+    ).toBe(200);
   });
 });

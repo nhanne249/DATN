@@ -5,10 +5,12 @@ import {
   CreateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { Property } from '../../property/entities/property.entity';
 
 @Entity('booking_sources')
+@Index(['propertyId'])
 export class BookingSource {
   @PrimaryGeneratedColumn('uuid')
   id: string;

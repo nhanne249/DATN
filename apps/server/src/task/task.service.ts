@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Task } from './entities/task.entity';
+import { Task, TaskStatus } from './entities/task.entity';
 import { TaskTemplate } from './entities/task-template.entity';
 import { CreateTaskDto } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
@@ -16,7 +16,10 @@ export class TaskService {
   ) {}
 
   async create(createDto: CreateTaskDto): Promise<Task> {
-    const task = this.taskRepository.create(createDto);
+    const task = this.taskRepository.create({
+      ...createDto,
+      completedAt: createDto.status === TaskStatus.COMPLETED ? new Date() : null,
+    });
     return this.taskRepository.save(task);
   }
 
@@ -37,8 +40,23 @@ export class TaskService {
   }
 
   async update(id: string, updateDto: UpdateTaskDto): Promise<Task> {
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-    await this.taskRepository.update(id, updateDto as any);
+    const current = await this.taskRepository.findOne({
+      where: { id },
+      select: { id: true, status: true, completedAt: true },
+    });
+    if (!current) throw new NotFoundException(`Task with ID ${id} not found`);
+
+    const changes: Partial<Task> = { ...(updateDto as Partial<Task>) };
+    if (updateDto.status === TaskStatus.COMPLETED) {
+      // Keep the original completion time when re-saving a completed task
+      if (current.status !== TaskStatus.COMPLETED || !current.completedAt) {
+        changes.completedAt = new Date();
+      }
+    } else if (updateDto.status) {
+      changes.completedAt = null; // reopened
+    }
+
+    await this.taskRepository.update(id, changes);
     return this.findOne(id);
   }
 

@@ -58,8 +58,11 @@ export class AssetController {
   @Roles(...STAFF_ROLES)
   @ApiOperation({ summary: 'Get an asset schema by ID' })
   @RequirePermission('entity.room', 'view')
-  findOneSchema(@Param('id') id: string) {
-    return this.assetService.findOneSchema(id);
+  findOneSchema(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.assetService.findOneSchema(id, propertyId);
   }
 
   @Post()
@@ -76,8 +79,16 @@ export class AssetController {
   @AuditLog('UPDATE_ASSET_SCHEMA')
   @ApiOperation({ summary: 'Update an asset schema' })
   @RequirePermission('entity.room', 'update')
-  updateSchema(@Param('id') id: string, @Body() dto: UpdateAssetSchemaDto) {
-    return this.assetService.updateSchema(id, dto);
+  updateSchema(
+    @Param('id') id: string,
+    @Body() dto: UpdateAssetSchemaDto,
+    @Query('propertyId') queryPropertyId?: string,
+  ) {
+    return this.assetService.updateSchema(
+      id,
+      dto,
+      queryPropertyId || dto.propertyId,
+    );
   }
 
   @Delete(':id')
@@ -85,8 +96,11 @@ export class AssetController {
   @AuditLog('DELETE_ASSET_SCHEMA')
   @ApiOperation({ summary: 'Delete an asset schema' })
   @RequirePermission('entity.room', 'delete')
-  removeSchema(@Param('id') id: string) {
-    return this.assetService.removeSchema(id);
+  removeSchema(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.assetService.removeSchema(id, propertyId);
   }
 }
 
@@ -114,8 +128,11 @@ export class RoomAssetController {
   @Roles(...STAFF_ROLES)
   @ApiOperation({ summary: 'Get a room asset by ID' })
   @RequirePermission('entity.room', 'view')
-  findOneRoomAsset(@Param('id') id: string) {
-    return this.assetService.findOneRoomAsset(id);
+  findOneRoomAsset(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.assetService.findOneRoomAsset(id, propertyId);
   }
 
   @Post()
@@ -135,8 +152,13 @@ export class RoomAssetController {
   updateRoomAsset(
     @Param('id') id: string,
     @Body() dto: UpdateRoomAssetDto,
+    @Query('propertyId') queryPropertyId?: string,
   ) {
-    return this.assetService.updateRoomAsset(id, dto);
+    return this.assetService.updateRoomAsset(
+      id,
+      dto,
+      queryPropertyId || dto.propertyId,
+    );
   }
 
   @Delete(':id')
@@ -144,8 +166,11 @@ export class RoomAssetController {
   @AuditLog('DELETE_ROOM_ASSET')
   @ApiOperation({ summary: 'Remove an asset from a room' })
   @RequirePermission('entity.room', 'delete')
-  removeRoomAsset(@Param('id') id: string) {
-    return this.assetService.removeRoomAsset(id);
+  removeRoomAsset(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.assetService.removeRoomAsset(id, propertyId);
   }
 
   @Put('bulk')

@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent } from '@/components/ui/card';
-import { format, subDays, addDays, isWithinInterval, startOfDay, isBefore, isAfter, endOfDay } from 'date-fns';
+import { format, subDays, addDays, startOfDay } from 'date-fns';
 import { vi } from 'date-fns/locale';
-import { BookUser, Calendar as CalendarIcon, ChevronLeft, ChevronRight, Download, Users } from 'lucide-react';
+import { BookUser, Calendar as CalendarIcon, Download, Users } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
 import { Button } from '@/components/ui/button';
@@ -18,61 +19,42 @@ export default function GuestsPage() {
     const propertyId = activePropertyId || process.env.NEXT_PUBLIC_DEFAULT_PROPERTY_ID || '';
     const defaultTomorrow = addDays(new Date(), 1);
     const [selectedDate, setSelectedDate] = useState<Date>(defaultTomorrow);
-    const [rooms, setRooms] = useState<any[]>([]);
-    const [bookings, setBookings] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
     const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
 
     // Mặc định luôn là: hqua, hôm nay, ngày được chọn (có thể là ngày mai, hoặc xa hơn)
     const yesterday = startOfDay(subDays(new Date(), 1));
     const today = startOfDay(new Date());
 
-    useEffect(() => {
-        if (!propertyId) return;
-        fetchData();
-    }, [selectedDate, sortOrder, propertyId]);
+    // Fetch window = min/max of yesterday, today, selectedDate (date-only, interpreted as whole days server-side)
+    const windowDates = [yesterday, today, startOfDay(selectedDate)].map(d => d.getTime());
+    const windowStart = format(new Date(Math.min(...windowDates)), 'yyyy-MM-dd');
+    const windowEnd = format(new Date(Math.max(...windowDates)), 'yyyy-MM-dd');
 
-    const fetchData = async () => {
-        setLoading(true);
-        try {
-            // Find min and max date among yesterday, today, selectedDate to define fetch window
-            const dates = [yesterday, today, startOfDay(selectedDate)];
-            const minDate = new Date(Math.min(...dates.map(d => d.getTime())));
-            const maxDate = new Date(Math.max(...dates.map(d => d.getTime())));
-
-            // Fetch rooms
-            const roomsRes = await axiosInstance.get('/rooms', {
+    const { data: rooms = [], isLoading: loadingRooms } = useQuery({
+        queryKey: ['rooms', propertyId, 'guest-board', sortOrder],
+        queryFn: async () => {
+            const res = await axiosInstance.get('/rooms', {
                 params: { propertyId, limit: 1000, sortOrder },
             });
-            const roomsData = roomsRes.data;
+            const roomsData: unknown = res.data;
+            return (Array.isArray(roomsData) ? roomsData : (roomsData as { data?: unknown[] } | null)?.data || []) as any[];
+        },
+        enabled: !!propertyId,
+    });
 
-            // Adjust to API response format
-            if (roomsData.data) {
-                setRooms(roomsData.data);
-            } else {
-                setRooms(Array.isArray(roomsData) ? roomsData : []);
-            }
-
-            // Fetch bookings overlapping with the dates
-            // limit=1000 to get all
-            const sdIso = minDate.toISOString();
-            const edIso = maxDate.toISOString();
-            const bookingsRes = await axiosInstance.get('/bookings', {
-                params: { propertyId, limit: 1000, startDate: sdIso, endDate: edIso },
+    const { data: bookings = [], isLoading: loadingBookings } = useQuery({
+        queryKey: ['bookings', propertyId, { startDate: windowStart, endDate: windowEnd }],
+        queryFn: async () => {
+            const res = await axiosInstance.get('/bookings', {
+                params: { propertyId, startDate: windowStart, endDate: windowEnd },
             });
-            const bookingsData = bookingsRes.data;
+            const bookingsData: unknown = res.data;
+            return (Array.isArray(bookingsData) ? bookingsData : (bookingsData as { data?: unknown[] } | null)?.data || []) as any[];
+        },
+        enabled: !!propertyId,
+    });
 
-            if (bookingsData.data) {
-                setBookings(bookingsData.data);
-            } else {
-                setBookings(Array.isArray(bookingsData) ? bookingsData : []);
-            }
-        } catch (error) {
-            console.error("Error fetching data:", error);
-        } finally {
-            setLoading(false);
-        }
-    };
+    const loading = loadingRooms || loadingBookings;
 
     const isBookingInDate = (booking: any, dateToCheck: Date) => {
         // Bookings are typically start from checkIn 14:00 to checkOut 12:00

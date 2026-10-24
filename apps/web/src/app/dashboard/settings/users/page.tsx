@@ -31,7 +31,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { staffService, StaffMember, StaffRole, CreateStaffDto, UpdateStaffDto } from '@/features/settings/services/staff.service';
+import { staffService, StaffMember, CreateStaffDto, UpdateStaffDto } from '@/features/settings/services/staff.service';
 import { permissionService, CustomRole } from '@/features/settings/services/permission.service';
 import { toast } from 'sonner';
 import { useAuthStore } from '@/store/use-auth-store';
@@ -362,20 +362,34 @@ export default function SettingsUsersPage() {
   const { user, activePropertyId } = useAuthStore();
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [customRoles, setCustomRoles] = useState<CustomRole[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Property whose data is currently loaded; loading is derived so a property switch shows the spinner.
+  const [loadedFor, setLoadedFor] = useState<string | null | undefined>(undefined);
+  const loading = !!activePropertyId && loadedFor !== activePropertyId;
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<StaffMember | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StaffMember | null>(null);
   const [lockingId, setLockingId] = useState<string | null>(null);
+  // Staff accounts always belong to a property; admins act on the one selected in the switcher.
+  const canCreate = !!activePropertyId;
 
   useEffect(() => {
-    Promise.all([staffService.list(), permissionService.getCustomRoles(activePropertyId || undefined)])
+    if (!activePropertyId) return;
+    let stale = false;
+    Promise.all([staffService.list(), permissionService.getCustomRoles(activePropertyId)])
       .then(([staffRes, rolesRes]) => {
+        if (stale) return;
         setStaff(staffRes.data);
         setCustomRoles(rolesRes.data);
       })
-      .catch(() => toast.error('Không thể tải dữ liệu'))
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (!stale) toast.error('Không thể tải dữ liệu');
+      })
+      .finally(() => {
+        if (!stale) setLoadedFor(activePropertyId);
+      });
+    return () => {
+      stale = true;
+    };
   }, [activePropertyId]);
 
   const handleCreated = (s: StaffMember) => setStaff((p) => [...p, s]);
@@ -424,31 +438,37 @@ export default function SettingsUsersPage() {
           <div>
             <CardTitle className="text-gray-900 text-base">Quản lý nhân viên</CardTitle>
             <p className="text-sm text-gray-500 mt-0.5">
-              {staff.length} tài khoản trong khách sạn
+              {activePropertyId ? `${staff.length} tài khoản trong khách sạn` : 'Chọn khách sạn để xem nhân viên'}
             </p>
           </div>
-          <Button
-            size="sm"
-            className="bg-blue-600 hover:bg-blue-700 text-white"
-            onClick={() => setCreateOpen(true)}
-          >
-            + Tạo tài khoản
-          </Button>
+          {canCreate && (
+            <Button
+              size="sm"
+              className="bg-blue-600 hover:bg-blue-700 text-white"
+              onClick={() => setCreateOpen(true)}
+            >
+              + Tạo tài khoản
+            </Button>
+          )}
         </CardHeader>
         <CardContent className="p-0">
-          {loading ? (
+          {!activePropertyId ? (
+            <div className="py-16 text-center text-gray-400 text-sm">Vui lòng chọn khách sạn ở thanh trên cùng.</div>
+          ) : loading ? (
             <div className="py-16 text-center text-gray-400 text-sm">Đang tải...</div>
           ) : staff.length === 0 ? (
             <div className="py-16 text-center">
               <p className="text-gray-400 text-sm">Chưa có nhân viên nào</p>
-              <Button
-                variant="outline"
-                size="sm"
-                className="mt-3 text-blue-600 border-blue-200 hover:bg-blue-50"
-                onClick={() => setCreateOpen(true)}
-              >
-                Tạo tài khoản đầu tiên
-              </Button>
+              {canCreate && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-3 text-blue-600 border-blue-200 hover:bg-blue-50"
+                  onClick={() => setCreateOpen(true)}
+                >
+                  Tạo tài khoản đầu tiên
+                </Button>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">

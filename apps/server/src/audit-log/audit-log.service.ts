@@ -42,6 +42,16 @@ export class AuditLogService {
     }, userName);
   }
 
+  /** The UPLOAD_FILE entry written when a media file was stored (used for delete ownership). */
+  async findUploadRecord(fileName: string) {
+    return this.auditLogRepo
+      .createQueryBuilder('log')
+      .where('log.action = :action', { action: 'UPLOAD_FILE' })
+      .andWhere("log.details ->> 'fileName' = :fileName", { fileName })
+      .orderBy('log.createdAt', 'DESC')
+      .getOne();
+  }
+
   async findAll(query: {
     limit?: number;
     offset?: number;

@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
@@ -24,7 +25,7 @@ function rnd<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 function bookingCode() {
-  return 'BK' + Date.now().toString().slice(-6) + Math.random().toString(36).slice(2, 5).toUpperCase();
+  return 'BK-' + randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();
 }
 
 export async function seedDemoData(ds: DataSource, permissionService: PermissionService) {
@@ -457,7 +458,7 @@ export async function seedDemoData(ds: DataSource, permissionService: Permission
 
     // Bulk insert
     for (const asset of assetsToSeed) {
-      await roomAssetRepo.save(roomAssetRepo.create(asset));
+      await roomAssetRepo.save(roomAssetRepo.create({ ...asset, propertyId: property.id }));
     }
     console.log(`✓ ${assetsToSeed.length} vật tư phòng (3 schemas + ${assetsToSeed.length} assets)`);
   }
@@ -765,7 +766,10 @@ async function bootstrap() {
   }
 }
 
-bootstrap().catch(err => {
-  console.error('Lỗi seed:', err?.message || err);
-  process.exit(1);
-});
+// Only seed when run directly (npm run seed:demo); db-init imports this module too
+if (require.main === module) {
+  bootstrap().catch(err => {
+    console.error('Lỗi seed:', err?.message || err);
+    process.exit(1);
+  });
+}

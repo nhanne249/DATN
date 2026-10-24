@@ -1,9 +1,9 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Expense } from './entities/expense.entity';
-import { Booking } from '../booking/entities/booking.entity';
-import { Payment } from '../booking/entities/payment.entity';
+import { Booking, BookingStatus } from '../booking/entities/booking.entity';
+import { Payment, PaymentStatus } from '../booking/entities/payment.entity';
 import { CreateExpenseDto } from './dto/create-expense.dto';
 import { UpdateExpenseDto } from './dto/update-expense.dto';
 
@@ -78,37 +78,53 @@ export class FinanceService {
     })) as Payment[];
   }
 
+  /**
+   * Bookings still owing money: CANCELLED / NO_SHOW are excluded and only COMPLETED
+   * payments count as paid. Balances are aggregated in SQL; only owing bookings are loaded.
+   */
   async findReceivables(propertyId: string): Promise<any[]> {
+    const balances = await this.bookingRepository
+      .createQueryBuilder('booking')
+      .leftJoin('booking.payments', 'payment', 'payment.status = :completed', {
+        completed: PaymentStatus.COMPLETED,
+      })
+      .select('booking.id', 'id')
+      .addSelect('COALESCE(SUM(payment.amount), 0)', 'paid')
+      .where('booking.propertyId = :propertyId', { propertyId })
+      .andWhere('booking.status NOT IN (:...excluded)', {
+        excluded: [BookingStatus.CANCELLED, BookingStatus.NO_SHOW],
+      })
+      .groupBy('booking.id')
+      .having('booking.totalAmount - COALESCE(SUM(payment.amount), 0) > 0')
+      .getRawMany<{ id: string; paid: number | string }>();
+
+    if (balances.length === 0) return [];
+    const paidById = new Map(
+      balances.map((row) => [row.id, Number(row.paid) || 0]),
+    );
+
     const bookings = await this.bookingRepository.find({
-      where: { propertyId },
-      relations: ['guest', 'rooms', 'rooms.room', 'payments'],
+      where: { id: In([...paidById.keys()]) },
+      relations: ['guest', 'rooms', 'rooms.room'],
       order: { createdAt: 'DESC' },
     });
 
-    return bookings
-      .map((booking) => {
-        const paidAmount = (booking.payments || []).reduce(
-          (sum, payment) => sum + Number(payment.amount || 0),
-          0,
-        );
-        const remainingAmount = Math.max(
-          0,
-          Number(booking.totalAmount || 0) - paidAmount,
-        );
-
-        if (remainingAmount <= 0) return null;
-
-        return {
-          ...booking,
-          code: booking.bookingCode,
-          bookingRooms: booking.rooms || [],
-          paidAmount,
-          remainingAmount,
-          paymentStatus: paidAmount <= 0 ? 'UNPAID' : 'PARTIAL',
-          otaCode: null,
-          createdBy: null,
-        };
-      })
-      .filter(Boolean) as any[];
+    return bookings.map((booking) => {
+      const paidAmount = paidById.get(booking.id) ?? 0;
+      const remainingAmount = Math.max(
+        0,
+        Number(booking.totalAmount || 0) - paidAmount,
+      );
+      return {
+        ...booking,
+        code: booking.bookingCode,
+        bookingRooms: booking.rooms || [],
+        paidAmount,
+        remainingAmount,
+        paymentStatus: paidAmount <= 0 ? 'UNPAID' : 'PARTIAL',
+        otaCode: null,
+        createdBy: null,
+      };
+    });
   }
 }

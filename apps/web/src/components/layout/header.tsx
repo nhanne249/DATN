@@ -2,7 +2,8 @@
 
 import React, { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Bell, Search, Globe, ChevronDown, Hotel } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { ChevronDown, Hotel } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
     DropdownMenu,
@@ -21,41 +22,41 @@ import {
 import { useAuthStore } from '@/store/use-auth-store';
 import { authService } from '@/features/auth/services/auth.service';
 import { adminService } from '@/features/admin/services/admin.service';
+import { clearClientSession } from '@/lib/session';
+import { useMounted } from '@/lib/use-mounted';
 import { toast } from 'sonner';
 
 export function Header() {
-    const [mounted, setMounted] = React.useState(false);
+    const mounted = useMounted();
     const router = useRouter();
-    const { user, activePropertyId, setActivePropertyId, logout } = useAuthStore();
-    const [properties, setProperties] = React.useState<Array<{ id: string; name: string }>>([]);
+    const { user, activePropertyId, setActivePropertyId } = useAuthStore();
     const isAdmin = user?.role === 'admin';
 
-    React.useEffect(() => {
-        setMounted(true);
-    }, []);
-
     // Load properties for admin selector
+    const { data: properties = [] } = useQuery({
+        queryKey: ['admin', 'properties', 'active', user?.id],
+        queryFn: () =>
+            adminService.getProperties('active').then((res) =>
+                (res.data || []).map((p: any) => ({ id: p.id as string, name: p.name as string })),
+            ),
+        enabled: isAdmin && mounted,
+    });
+
+    // Auto-select first property if none selected
     useEffect(() => {
-        if (!isAdmin || !mounted) return;
-        adminService.getProperties('active').then((res) => {
-            const list = (res.data || []).map((p: any) => ({ id: p.id, name: p.name }));
-            setProperties(list);
-            // Auto-select first property if none selected
-            if (list.length > 0 && !activePropertyId) {
-                setActivePropertyId(list[0].id);
-            }
-        }).catch((err) => {
-            console.error('Failed to load properties:', err);
-        });
-    }, [isAdmin, mounted, activePropertyId, setActivePropertyId]);
+        if (isAdmin && properties.length > 0 && !activePropertyId) {
+            setActivePropertyId(properties[0].id);
+        }
+    }, [isAdmin, properties, activePropertyId, setActivePropertyId]);
 
     const handleLogout = async () => {
         try {
+            // Ends the server session and clears the auth cookies (works with only the refresh cookie).
             await authService.logout();
         } catch {
             // Ignore API errors and still clear local state.
         } finally {
-            logout();
+            clearClientSession();
             toast.success('Đã đăng xuất');
             router.replace('/login');
         }
@@ -71,16 +72,7 @@ export function Header() {
 
     return (
         <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-gray-200 bg-white/80 backdrop-blur-xl px-6">
-            <div className="flex items-center gap-3 flex-1 max-w-md">
-                <div className="relative flex-1">
-                    <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                    <input
-                        type="text"
-                        placeholder="Tìm kiếm đặt phòng, khách hàng..."
-                        className="w-full rounded-lg border border-gray-200 bg-gray-50 py-2 pl-10 pr-4 text-sm text-gray-600 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500/50 transition-colors"
-                    />
-                </div>
-            </div>
+            <div className="flex-1" />
 
             <div className="flex items-center gap-2">
                 {/* Admin property selector */}
@@ -104,16 +96,6 @@ export function Header() {
                         </Select>
                     </div>
                 )}
-
-                <button className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm text-gray-500 hover:bg-gray-100 hover:text-blue-700 transition-colors">
-                    <Globe size={16} />
-                    <span>VI</span>
-                </button>
-
-                <button className="relative flex h-9 w-9 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-blue-700 transition-colors">
-                    <Bell size={18} />
-                    <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-red-500 border border-white" />
-                </button>
 
                 <DropdownMenu>
                     <DropdownMenuTrigger asChild>

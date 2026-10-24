@@ -4,9 +4,11 @@ import {
   Entity,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
+  Index,
 } from 'typeorm';
 
 @Entity('portal_records')
+@Index(['propertyId', 'module'])
 export class PortalRecord {
   @PrimaryGeneratedColumn('uuid')
   id: string;

@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -23,6 +24,7 @@ import { CreateRoomDto } from './dto/create-room.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
 import { RoomType } from './entities/room-type.entity';
 import { Room } from './entities/room.entity';
+import { ScopedPropertyId } from '../booking/scoped-property-id.decorator';
 import { AuditLog } from '../audit-log/decorators/audit-log.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -63,8 +65,8 @@ export class RoomController {
   @ApiOperation({ summary: 'Get a room type by ID' })
   @ApiResponse({ status: 200, type: RoomType })
   @RequirePermission('entity.room', 'view')
-  findOneType(@Param('id') id: string) {
-    return this.roomService.findOneType(id);
+  findOneType(@Param('id', ParseUUIDPipe) id: string, @ScopedPropertyId() propertyId?: string) {
+    return this.roomService.findOneType(id, propertyId);
   }
 
   @Patch('types/:id')
@@ -72,8 +74,12 @@ export class RoomController {
   @ApiOperation({ summary: 'Update a room type' })
   @ApiResponse({ status: 200, type: RoomType })
   @RequirePermission('entity.room', 'update')
-  updateType(@Param('id') id: string, @Body() dto: UpdateRoomTypeDto) {
-    return this.roomService.updateType(id, dto);
+  updateType(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateRoomTypeDto,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.roomService.updateType(id, dto, propertyId);
   }
 
   @Delete('types/:id')
@@ -81,8 +87,8 @@ export class RoomController {
   @ApiOperation({ summary: 'Delete a room type' })
   @ApiResponse({ status: 200, description: 'Room type deleted successfully' })
   @RequirePermission('entity.room', 'delete')
-  removeType(@Param('id') id: string) {
-    return this.roomService.removeType(id);
+  removeType(@Param('id', ParseUUIDPipe) id: string, @ScopedPropertyId() propertyId?: string) {
+    return this.roomService.removeType(id, propertyId);
   }
 
   // Rooms
@@ -112,8 +118,8 @@ export class RoomController {
   @ApiOperation({ summary: 'Get a room by ID' })
   @ApiResponse({ status: 200, type: Room })
   @RequirePermission('entity.room', 'view')
-  findOneRoom(@Param('id') id: string) {
-    return this.roomService.findOneRoom(id);
+  findOneRoom(@Param('id', ParseUUIDPipe) id: string, @ScopedPropertyId() propertyId?: string) {
+    return this.roomService.findOneRoom(id, propertyId);
   }
 
   @Patch(':id')
@@ -121,8 +127,12 @@ export class RoomController {
   @ApiOperation({ summary: 'Update a room' })
   @ApiResponse({ status: 200, type: Room })
   @RequirePermission('entity.room', 'update')
-  updateRoom(@Param('id') id: string, @Body() dto: UpdateRoomDto) {
-    return this.roomService.updateRoom(id, dto);
+  updateRoom(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateRoomDto,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.roomService.updateRoom(id, dto, propertyId);
   }
 
   @Delete(':id')
@@ -130,7 +140,7 @@ export class RoomController {
   @ApiOperation({ summary: 'Delete a room' })
   @ApiResponse({ status: 200, description: 'Room deleted successfully' })
   @RequirePermission('entity.room', 'delete')
-  removeRoom(@Param('id') id: string) {
-    return this.roomService.removeRoom(id);
+  removeRoom(@Param('id', ParseUUIDPipe) id: string, @ScopedPropertyId() propertyId?: string) {
+    return this.roomService.removeRoom(id, propertyId);
   }
 }

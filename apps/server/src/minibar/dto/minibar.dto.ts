@@ -6,6 +6,8 @@ import {
   IsBoolean,
   IsEnum,
   IsInt,
+  IsUUID,
+  Max,
   Min,
 } from 'class-validator';
 import { MinibarTransactionType } from '../entities/minibar-transaction.entity';
@@ -26,6 +28,7 @@ export class CreateMinibarItemDto {
 
   @ApiProperty()
   @IsNumber()
+  @Min(0)
   price: number;
 
   @ApiProperty({ required: false })
@@ -53,6 +56,7 @@ export class UpdateMinibarItemDto {
   @ApiProperty({ required: false })
   @IsOptional()
   @IsNumber()
+  @Min(0)
   price?: number;
 
   @ApiProperty({ required: false })
@@ -82,7 +86,7 @@ export class CreateMinibarTransactionDto {
 
   @ApiProperty({ required: false })
   @IsOptional()
-  @IsString()
+  @IsUUID()
   bookingRoomId?: string;
 
   @ApiProperty({ required: false })
@@ -90,9 +94,10 @@ export class CreateMinibarTransactionDto {
   @IsString()
   roomId?: string;
 
-  @ApiProperty()
+  @ApiProperty({ minimum: 1 })
   @IsInt()
   @Min(1)
+  @Max(1000)
   quantity: number;
 
   @ApiProperty({ enum: MinibarTransactionType })

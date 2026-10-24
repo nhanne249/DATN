@@ -2,7 +2,7 @@ import React from 'react';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Settings, Link as LinkIcon, CheckCircle2, XCircle, AlertCircle, Clock, Upload, Download } from 'lucide-react';
+import { Settings, Link as LinkIcon, CheckCircle2, XCircle, AlertCircle, Clock, Upload, Download, KeyRound } from 'lucide-react';
 import { OtaChannel } from '../types';
 import { formatDistanceToNow } from 'date-fns';
 import { vi } from 'date-fns/locale';
@@ -11,13 +11,15 @@ interface ChannelCardProps {
   channel: OtaChannel;
   onConfigure?: (channel: OtaChannel) => void;
   onConnect?: (channel: OtaChannel) => void;
+  /** Edit name / credentials (Channex property id, API key, webhook secret) */
+  onEdit?: (channel: OtaChannel) => void;
   onPushARI?: (channel: OtaChannel) => void;
   onPullReservations?: (channel: OtaChannel) => void;
   isPushingARI?: boolean;
   isPullingReservations?: boolean;
 }
 
-export function ChannelCard({ channel, onConfigure, onConnect, onPushARI, onPullReservations, isPushingARI, isPullingReservations }: ChannelCardProps) {
+export function ChannelCard({ channel, onConfigure, onConnect, onEdit, onPushARI, onPullReservations, isPushingARI, isPullingReservations }: ChannelCardProps) {
   const getStatusIcon = (status: string | undefined, isActive: boolean) => {
     if (!isActive) return <XCircle className="h-4 w-4 text-gray-400" />;
     switch (status) {
@@ -109,6 +111,20 @@ export function ChannelCard({ channel, onConfigure, onConnect, onPushARI, onPull
           >
             <LinkIcon className="h-4 w-4 mr-2" />
             Kết nối ngay
+          </Button>
+        )}
+        {onEdit && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="w-full text-gray-500 hover:bg-gray-100 text-xs"
+            onClick={() => onEdit(channel)}
+          >
+            <KeyRound className="h-3 w-3 mr-1" />
+            Thông tin kết nối
+            {channel.type === 'channex' && !channel.hasWebhookSecret && (
+              <span className="ml-1 text-amber-500">(chưa có webhook secret)</span>
+            )}
           </Button>
         )}
       </CardFooter>

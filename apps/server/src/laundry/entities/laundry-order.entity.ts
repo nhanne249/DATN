@@ -7,6 +7,7 @@ import {
   ManyToOne,
   JoinColumn,
   OneToMany,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Property } from '../../property/entities/property.entity';
@@ -22,6 +23,7 @@ export enum LaundryStatus {
 }
 
 @Entity('laundry_orders')
+@Index(['propertyId', 'createdAt'])
 export class LaundryOrder {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')

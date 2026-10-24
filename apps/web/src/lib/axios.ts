@@ -1,5 +1,5 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
-import { useAuthStore } from '@/store/use-auth-store';
+import { clearClientSession } from '@/lib/session';
 
 interface ApiEnvelope<T = unknown> {
   error: boolean;
@@ -42,6 +42,16 @@ const isApiEnvelope = (payload: unknown): payload is ApiEnvelope<unknown> => {
 
 const API_BASE_URL = normalizeApiBaseUrl(process.env.NEXT_PUBLIC_API_URL);
 
+// Auth endpoints where a 401 means "bad credentials / invalid token", not an
+// expired access token — never try to refresh (and never log out) for these.
+const NO_REFRESH_PATHS = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/2fa/login', '/auth/logout'];
+
+const isNoRefreshRequest = (url?: string): boolean => {
+  if (!url) return false;
+  const path = url.split('?')[0].replace(/\/+$/, '');
+  return NO_REFRESH_PATHS.some((p) => path === p || path.endsWith(p));
+};
+
 const axiosInstance = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
@@ -82,7 +92,12 @@ axiosInstance.interceptors.response.use(
     const error = rawError as AxiosError<ApiEnvelope<unknown> | { message?: string }>;
     const originalRequest = error.config as RetriableRequestConfig | undefined;
 
-    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
+    if (
+      error.response?.status === 401 &&
+      originalRequest &&
+      !originalRequest._retry &&
+      !isNoRefreshRequest(originalRequest.url)
+    ) {
       if (isRefreshing) {
         return new Promise<string | null>((resolve, reject) => {
           failedQueue.push({ resolve, reject });
@@ -93,8 +108,6 @@ axiosInstance.interceptors.response.use(
 
       originalRequest._retry = true;
       isRefreshing = true;
-
-      const { logout } = useAuthStore.getState();
 
       try {
         // Refresh token is stored in httpOnly cookie — send empty body, browser sends cookie automatically
@@ -108,7 +121,8 @@ axiosInstance.interceptors.response.use(
         return axiosInstance(originalRequest);
       } catch (refreshError) {
         processQueue(refreshError, null);
-        logout();
+        // Session is gone: drop cached data of the previous user and the auth state.
+        clearClientSession();
         return Promise.reject(refreshError);
       } finally {
         isRefreshing = false;

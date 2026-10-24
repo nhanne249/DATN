@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,13 +23,6 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import {
   permissionService,
   CustomRole,
 } from '@/features/settings/services/permission.service';
@@ -37,7 +30,6 @@ import { MODULES } from '@/lib/modules';
 import { useAuthStore } from '@/store/use-auth-store';
 import { toast } from 'sonner';
 import { RefreshCw, Shield, ShieldCheck, Plus, Pencil, Trash2 } from 'lucide-react';
-import { cn } from '@/lib/utils';
 
 
 interface CustomRoleFormData {
@@ -150,7 +142,9 @@ function CustomRoleDialog({
 export default function PermissionsPage() {
   const { activePropertyId } = useAuthStore();
   const [customRoles, setCustomRoles] = useState<CustomRole[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Property whose roles are currently loaded; loading is derived so switching property shows the spinner.
+  const [loadedFor, setLoadedFor] = useState<string | null | undefined>(undefined);
+  const loading = loadedFor !== activePropertyId;
 
   // Custom role dialog state
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -165,27 +159,31 @@ export default function PermissionsPage() {
   const [customModules, setCustomModules] = useState<Record<string, string[]>>({});
   const [customSaving, setCustomSaving] = useState<Record<string, boolean>>({});
 
-  const fetchAll = useCallback(async () => {
-    try {
-      setLoading(true);
-      const customRes = await permissionService.getCustomRoles(activePropertyId || undefined);
-      setCustomRoles(customRes.data);
-      // Seed inline module state from fetched custom roles
-      const initial: Record<string, string[]> = {};
-      for (const cr of customRes.data) {
-        initial[cr.id] = cr.modules;
-      }
-      setCustomModules(initial);
-    } catch {
-      toast.error('Không thể tải cấu hình phân quyền');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
+  // Refetch whenever the active property changes; ignore responses for a previous property.
   useEffect(() => {
-    fetchAll();
-  }, [fetchAll]);
+    let stale = false;
+    permissionService
+      .getCustomRoles(activePropertyId || undefined)
+      .then((customRes) => {
+        if (stale) return;
+        setCustomRoles(customRes.data);
+        // Seed inline module state from fetched custom roles
+        const initial: Record<string, string[]> = {};
+        for (const cr of customRes.data) {
+          initial[cr.id] = cr.modules;
+        }
+        setCustomModules(initial);
+      })
+      .catch(() => {
+        if (!stale) toast.error('Không thể tải cấu hình phân quyền');
+      })
+      .finally(() => {
+        if (!stale) setLoadedFor(activePropertyId);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [activePropertyId]);
 
   // Custom role inline toggle
   const handleCustomToggle = async (roleId: string, moduleKey: string, checked: boolean) => {

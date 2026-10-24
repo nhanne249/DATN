@@ -7,6 +7,7 @@ import {
   IsArray,
   ValidateNested,
   IsInt,
+  IsUUID,
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -24,6 +25,7 @@ export class CreateLaundryOrderItemDto {
 
   @ApiProperty()
   @IsNumber()
+  @Min(0)
   pricePerUnit: number;
 
   @ApiProperty({ required: false })
@@ -44,7 +46,7 @@ export class CreateLaundryOrderDto {
 
   @ApiProperty({ required: false })
   @IsOptional()
-  @IsString()
+  @IsUUID()
   bookingRoomId?: string;
 
   @ApiProperty({ required: false })

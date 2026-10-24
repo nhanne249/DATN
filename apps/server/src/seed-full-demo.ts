@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
@@ -27,7 +28,7 @@ function rnd<T>(arr: T[]): T {
     return arr[Math.floor(Math.random() * arr.length)];
 }
 function bookingCode() {
-    return 'BK' + Date.now().toString().slice(-6) + Math.random().toString(36).slice(2, 5).toUpperCase();
+    return 'BK-' + randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();
 }
 
 export async function seedFullDemoData(ds: DataSource, permissionService: PermissionService) {
@@ -461,7 +462,10 @@ async function bootstrap() {
     console.log('🎉 Done!');
 }
 
-bootstrap().catch((err) => {
-    console.error('Seed failed:', err);
-    process.exit(1);
-});
+// Only seed when run directly (npm run seed:demo); db-init imports this module too
+if (require.main === module) {
+  bootstrap().catch((err) => {
+      console.error('Seed failed:', err);
+      process.exit(1);
+  });
+}

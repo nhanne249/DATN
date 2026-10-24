@@ -55,8 +55,11 @@ export class LaundryController {
   @Roles(...STAFF_ROLES)
   @ApiOperation({ summary: 'Get laundry order by id' })
   @RequirePermission('entity.laundry', 'view')
-  findOne(@Param('id') id: string) {
-    return this.laundryService.findOne(id);
+  findOne(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.laundryService.findOne(id, propertyId);
   }
 
   @Post()
@@ -77,8 +80,15 @@ export class LaundryController {
     @Param('id') id: string,
     @Body() dto: UpdateLaundryStatusDto,
     @Request() req: any,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.laundryService.updateStatus(id, dto, req.user.id);
+    return this.laundryService.updateStatus(
+      id,
+      dto,
+      req.user.id,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 
   @Delete(':id')
@@ -86,7 +96,10 @@ export class LaundryController {
   @AuditLog('DELETE_LAUNDRY_ORDER')
   @ApiOperation({ summary: 'Delete laundry order (PENDING only)' })
   @RequirePermission('entity.laundry', 'delete')
-  delete(@Param('id') id: string) {
-    return this.laundryService.delete(id);
+  delete(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.laundryService.delete(id, propertyId);
   }
 }

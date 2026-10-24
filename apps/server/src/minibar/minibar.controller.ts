@@ -65,8 +65,17 @@ export class MinibarController {
   @AuditLog('UPDATE_MINIBAR_ITEM')
   @ApiOperation({ summary: 'Update minibar item' })
   @RequirePermission('entity.minibar', 'update')
-  updateItem(@Param('id') id: string, @Body() dto: UpdateMinibarItemDto) {
-    return this.minibarService.updateItem(id, dto);
+  updateItem(
+    @Param('id') id: string,
+    @Body() dto: UpdateMinibarItemDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
+  ) {
+    return this.minibarService.updateItem(
+      id,
+      dto,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 
   @Delete('items/:id')
@@ -74,8 +83,11 @@ export class MinibarController {
   @AuditLog('DELETE_MINIBAR_ITEM')
   @ApiOperation({ summary: 'Delete minibar item' })
   @RequirePermission('entity.minibar', 'delete')
-  deleteItem(@Param('id') id: string) {
-    return this.minibarService.deleteItem(id);
+  deleteItem(
+    @Param('id') id: string,
+    @Query('propertyId') propertyId?: string,
+  ) {
+    return this.minibarService.deleteItem(id, propertyId);
   }
 
   // --- Transactions ---

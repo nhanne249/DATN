@@ -1,6 +1,7 @@
 'use client';
-import { useState, useEffect } from 'react';
-import { Card, CardContent } from '@/components/ui/card';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Card } from '@/components/ui/card';
 import { format } from 'date-fns';
 import { CreditCard, Search, Filter, Download, ArrowUpRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -11,27 +12,17 @@ import { useAuthStore } from '@/store/use-auth-store';
 export default function ReceiptsPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || process.env.NEXT_PUBLIC_DEFAULT_PROPERTY_ID || '';
-    const [payments, setPayments] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [searchTerm, setSearchTerm] = useState('');
-
-    useEffect(() => {
-        if (!propertyId) return;
-        fetchPayments();
-    }, [propertyId]);
-
-    const fetchPayments = async () => {
-        setLoading(true);
-        try {
+    const { data: paymentsRaw, isLoading: loading } = useQuery({
+        queryKey: ['finance', 'payments', propertyId],
+        queryFn: async () => {
             const res = await axiosInstance.get('/finance/payments', { params: { propertyId } });
-            const data = res.data;
-            setPayments(Array.isArray(data) ? data : data.data || []);
-        } catch (error) {
-            console.error("Failed to load payments", error);
-        } finally {
-            setLoading(false);
-        }
-    };
+            const data: unknown = res.data;
+            return (Array.isArray(data) ? data : (data as { data?: unknown[] } | null)?.data || []) as any[];
+        },
+        enabled: !!propertyId,
+    });
+    const payments = paymentsRaw ?? [];
+    const [searchTerm, setSearchTerm] = useState('');
 
     const filteredPayments = payments.filter(p => {
         if (!searchTerm) return true;

@@ -160,15 +160,16 @@ function DetailsDialog({ log, onClose }: { log: AuditLogItem | null; onClose: ()
 
 export default function AuditLogPage() {
     const router = useRouter();
-    const { user, hasHydrated } = useAuthStore();
+    const { user, hasHydrated, allowedModules, permissionsMap } = useAuthStore();
+    const canView = !!user && canAccessPath(user.role, '/dashboard/audit-logs', allowedModules, permissionsMap);
 
     useEffect(() => {
         if (!hasHydrated) return;
         if (!user) { router.replace('/login'); return; }
-        if (!canAccessPath(user?.role, '/dashboard/audit-logs')) {
-            router.replace(getDefaultPathForRole(user?.role));
+        if (!canView) {
+            router.replace(getDefaultPathForRole(user?.role, allowedModules));
         }
-    }, [hasHydrated, user, router]);
+    }, [hasHydrated, user, canView, allowedModules, router]);
 
     const [params, setParams] = useState({
         limit: 50,
@@ -179,9 +180,9 @@ export default function AuditLogPage() {
     });
     const [selectedLog, setSelectedLog] = useState<AuditLogItem | null>(null);
 
-    const { data, isLoading, refetch } = useAuditLogs(params);
+    const { data, isLoading, refetch } = useAuditLogs(params, hasHydrated && canView);
 
-    if (!hasHydrated || !user || !canAccessPath(user?.role, '/dashboard/audit-logs')) {
+    if (!hasHydrated || !user || !canView) {
         return null;
     }
 

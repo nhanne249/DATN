@@ -6,6 +6,7 @@ import {
   UpdateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Property } from '../../property/entities/property.entity';
@@ -26,6 +27,7 @@ export enum TaskType {
 }
 
 @Entity('tasks')
+@Index(['propertyId', 'createdAt'])
 export class Task {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')
@@ -61,7 +63,7 @@ export class Task {
 
   @ApiProperty({ required: false })
   @Column({ type: 'timestamp', nullable: true })
-  completedAt?: Date;
+  completedAt?: Date | null;
 
   @ApiProperty({ required: false })
   @Column({ nullable: true })

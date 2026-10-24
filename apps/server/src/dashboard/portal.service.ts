@@ -1,21 +1,23 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
-import * as bcrypt from 'bcrypt';
+import {
+  In,
+  LessThanOrEqual,
+  MoreThanOrEqual,
+  Not,
+  Repository,
+} from 'typeorm';
 import { Booking, BookingStatus } from '../booking/entities/booking.entity';
 import { Room } from '../room/entities/room.entity';
 import { RoomType } from '../room/entities/room-type.entity';
 import { OtaChannel } from '../ota/entities/ota-channel.entity';
 import { OtaMapping } from '../ota/entities/ota-mapping.entity';
-import {
-  SyncDirection,
-  SyncLog,
-  SyncStatus,
-} from '../ota/entities/sync-log.entity';
+import { SyncLog, SyncStatus } from '../ota/entities/sync-log.entity';
 import { Expense } from '../finance/entities/expense.entity';
 import { Payment, PaymentStatus } from '../booking/entities/payment.entity';
 import { User } from '../user/entities/user.entity';
@@ -25,6 +27,21 @@ import { PortalRecord } from './entities/portal-record.entity';
 import { UserService } from '../user/user.service';
 import { OtaService } from '../ota/ota.service';
 import { UserPayload } from '../common/interfaces/request-with-user.interface';
+import {
+  endOfVnDay,
+  startOfVnDay,
+  toVnDateKey,
+  vnToday,
+} from '../common/utils/date.util';
+import {
+  NON_OCCUPYING_STATUSES,
+  buildStayStats,
+  percent,
+  sumByVnDay,
+  toAmount,
+  vnDayKeys,
+} from './stay-stats.util';
+import { PRICING_PERCENT_MAX, PRICING_PERCENT_MIN } from './dto/portal.dto';
 
 @Injectable()
 export class PortalService {
@@ -85,7 +102,12 @@ export class PortalService {
     }
 
     const value = (input as Record<string, unknown>)[key];
-    return typeof value === 'number' ? value : undefined;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+    if (typeof value === 'string' && value.trim() !== '') {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : undefined;
+    }
+    return undefined;
   }
 
   private async createRecord(params: {
@@ -123,77 +145,55 @@ export class PortalService {
 
   async getMonthlyCalendar(propertyId?: string, year?: number, month?: number) {
     const pid = this.requirePropertyId(propertyId);
-    const now = new Date();
-    const targetYear = year || now.getFullYear();
-    const targetMonth = month || now.getMonth() + 1;
+    const [currentYear, currentMonth] = vnToday().split('-').map(Number);
+    const targetYear = year ?? currentYear;
+    const targetMonth = month ?? currentMonth;
+    if (!Number.isInteger(targetYear) || targetYear < 2000 || targetYear > 2100) {
+      throw new BadRequestException('year must be a valid 4-digit year');
+    }
+    if (!Number.isInteger(targetMonth) || targetMonth < 1 || targetMonth > 12) {
+      throw new BadRequestException('month must be between 1 and 12');
+    }
 
-    const start = new Date(targetYear, targetMonth - 1, 1, 0, 0, 0, 0);
-    const end = new Date(targetYear, targetMonth, 0, 23, 59, 59, 999);
-    const daysInMonth = new Date(targetYear, targetMonth, 0).getDate();
+    const mm = String(targetMonth).padStart(2, '0');
+    const daysInMonth = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+    const start = startOfVnDay(`${targetYear}-${mm}-01`);
+    const end = endOfVnDay(`${targetYear}-${mm}-${String(daysInMonth).padStart(2, '0')}`);
 
     const totalRooms = await this.roomRepo
       .createQueryBuilder('room')
       .innerJoin('room.roomType', 'roomType')
       .where('roomType.propertyId = :propertyId', { propertyId: pid })
+      .andWhere('roomType.isActive = true')
       .getCount();
 
-    const bookings = await this.bookingRepo.find({
+    const validBookings = await this.bookingRepo.find({
       where: {
         propertyId: pid,
+        status: Not(In(NON_OCCUPYING_STATUSES)),
         checkIn: LessThanOrEqual(end),
-        checkOut: MoreThan(start),
+        checkOut: MoreThanOrEqual(start),
       },
+      relations: ['rooms'],
       order: { checkIn: 'ASC' },
     });
 
-    const validBookings = bookings.filter(
-      (booking) =>
-        booking.status !== BookingStatus.CANCELLED &&
-        booking.status !== BookingStatus.NO_SHOW,
-    );
+    const dayKeys = vnDayKeys(start, end);
+    // A room is occupied on the nights from check-in up to (not including) check-out day
+    const { roomNightsByDay } = buildStayStats(validBookings, dayKeys);
+    const checkInsByDay = sumByVnDay(validBookings, (booking) => booking.checkIn);
+    const checkOutsByDay = sumByVnDay(validBookings, (booking) => booking.checkOut);
 
-    const days = Array.from({ length: daysInMonth }).map((_, index) => {
-      const dayStart = new Date(
-        targetYear,
-        targetMonth - 1,
-        index + 1,
-        0,
-        0,
-        0,
-        0,
-      );
-      const dayEnd = new Date(
-        targetYear,
-        targetMonth - 1,
-        index + 2,
-        0,
-        0,
-        0,
-        0,
-      );
-
-      const overlapping = validBookings.filter(
-        (booking) => booking.checkIn < dayEnd && booking.checkOut > dayStart,
-      );
-      const checkIns = validBookings.filter(
-        (booking) => booking.checkIn >= dayStart && booking.checkIn < dayEnd,
-      ).length;
-      const checkOuts = validBookings.filter(
-        (booking) => booking.checkOut >= dayStart && booking.checkOut < dayEnd,
-      ).length;
-
-      const occupied = Math.min(totalRooms, overlapping.length);
-      const occupancyRate =
-        totalRooms > 0 ? Math.round((occupied / totalRooms) * 100) : 0;
-
+    const days = dayKeys.map((key, index) => {
+      const occupied = Math.min(totalRooms, roomNightsByDay.get(key) ?? 0);
       return {
-        date: dayStart.toISOString(),
+        date: startOfVnDay(key).toISOString(),
         day: index + 1,
         occupied,
         total: totalRooms,
-        checkIn: checkIns,
-        checkOut: checkOuts,
-        occupancyRate,
+        checkIn: checkInsByDay.get(key) ?? 0,
+        checkOut: checkOutsByDay.get(key) ?? 0,
+        occupancyRate: Math.round(percent(occupied, totalRooms)),
       };
     });
 
@@ -267,7 +267,7 @@ export class PortalService {
     });
     const customShares = await this.getRecords(pid, 'calendar-share');
 
-    const now = new Date();
+    // Website / channel feeds don't expire; only custom links carry an expiry
     const shares = [
       ...(website
         ? [
@@ -276,18 +276,18 @@ export class PortalService {
               name: 'Public booking calendar',
               scope: 'Availability',
               audience: website.domain,
-              expiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000),
+              expiresAt: null,
               status: website.isActive ? 'Active' : 'Inactive',
               url: `https://${website.domain}/book`,
             },
           ]
         : []),
-      ...channels.map((channel, index) => ({
+      ...channels.map((channel) => ({
         id: `channel-${channel.id}`,
         name: `${channel.name} calendar feed`,
         scope: 'Booking + Inventory',
         audience: channel.type,
-        expiresAt: new Date(now.getTime() + (14 + index) * 24 * 60 * 60 * 1000),
+        expiresAt: null,
         status: channel.isActive ? 'Active' : 'Pending revoke',
         url: `ota://${channel.type}/${channel.id}`,
       })),
@@ -314,63 +314,22 @@ export class PortalService {
   async getChannelRestrictions(propertyId?: string) {
     const pid = this.requirePropertyId(propertyId);
     const persisted = await this.getRecords(pid, 'channel-restriction');
-    if (persisted.length > 0) {
-      return persisted.map((record) => ({
-        id: record.id,
-        rule:
-          this.pickStringFromUnknown(record.payload, 'rule') ||
-          record.title ||
-          'Custom rule',
-        channel:
-          this.pickStringFromUnknown(record.payload, 'channel') ||
-          'Unknown channel',
-        scope:
-          this.pickStringFromUnknown(record.payload, 'scope') ||
-          'Unknown scope',
-        value: this.pickStringFromUnknown(record.payload, 'value') || '-',
-        status: record.status || 'Draft',
-        updatedAt: record.updatedAt,
-      }));
-    }
-
-    const channels = await this.otaChannelRepo.find({
-      where: { propertyId: pid },
-      order: { createdAt: 'ASC' },
-    });
-    const roomTypes = await this.roomTypeRepo.find({
-      where: { propertyId: pid },
-      order: { createdAt: 'ASC' },
-    });
-
-    const ruleNames = [
-      'Minimum stay',
-      'Stop sell',
-      'Closed to arrival',
-      'Max stay',
-    ];
-    const restrictions: Array<Record<string, unknown>> = [];
-
-    channels.slice(0, 4).forEach((channel, channelIndex) => {
-      roomTypes.slice(0, 4).forEach((roomType, roomTypeIndex) => {
-        const idx = channelIndex + roomTypeIndex;
-        restrictions.push({
-          id: `${channel.id}-${roomType.id}`,
-          rule: `[Auto/Fallback] ${ruleNames[idx % ruleNames.length]}`,
-          channel: channel.name,
-          scope: roomType.name,
-          value:
-            idx % 2 === 0
-              ? `${2 + (idx % 3)} nights`
-              : new Date(Date.now() + idx * 24 * 60 * 60 * 1000)
-                  .toISOString()
-                  .slice(0, 10),
-          status: channel.isActive ? 'Enabled' : 'Draft',
-          updatedAt: channel.updatedAt,
-        });
-      });
-    });
-
-    return restrictions;
+    return persisted.map((record) => ({
+      id: record.id,
+      rule:
+        this.pickStringFromUnknown(record.payload, 'rule') ||
+        record.title ||
+        'Custom rule',
+      channel:
+        this.pickStringFromUnknown(record.payload, 'channel') ||
+        'Unknown channel',
+      scope:
+        this.pickStringFromUnknown(record.payload, 'scope') ||
+        'Unknown scope',
+      value: this.pickStringFromUnknown(record.payload, 'value') || '-',
+      status: record.status || 'Draft',
+      updatedAt: record.updatedAt,
+    }));
   }
 
   async getChannelMessages(propertyId?: string) {
@@ -463,20 +422,17 @@ export class PortalService {
         };
       }
 
-      const allocationParts = channels
-        .map((channel) => {
-          const mappingCount = (channel.otaMappings || []).filter(
+      // No allocation rule yet: list the channels this room type is mapped to
+      const mappedChannels = channels
+        .filter((channel) =>
+          (channel.otaMappings || []).some(
             (mapping) => mapping.roomTypeId === roomType.id,
-          ).length;
-          if (mappingCount <= 0) return null;
-          const ratio = Math.min(45, 20 + mappingCount * 5);
-          return `${channel.name} ${ratio}%`;
-        })
-        .filter(Boolean) as string[];
-
-      if (!allocationParts.length) {
-        allocationParts.push('Direct 100%');
-      }
+          ),
+        )
+        .map((channel) => channel.name);
+      const allocationParts = mappedChannels.length
+        ? [...mappedChannels, 'Direct']
+        : ['Direct 100%'];
 
       const availableRooms = (roomType.rooms || []).length;
       const status =
@@ -496,38 +452,22 @@ export class PortalService {
     });
   }
 
-  async getChannelReviews(propertyId?: string) {
-    const pid = this.requirePropertyId(propertyId);
-
-    const bookings = await this.bookingRepo.find({
-      where: { propertyId: pid },
-      relations: ['guest'],
-      order: { createdAt: 'DESC' },
-      take: 40,
-    });
-
-    // NOTE: This application does not currently integrate with an external review API.
-    // We parse local guest bookings to list reviews. Defaulting to 5.0 since no rating exists.
-    return bookings
-      .filter((booking) => !!booking.source)
-      .map((booking) => {
-        const channel =
-          booking.source && booking.source.toLowerCase() !== 'walk-in'
-            ? booking.source
-            : 'Direct';
-
-        return {
-          id: booking.id,
-          bookingCode: booking.bookingCode,
-          channel,
-          rating: 5.0, // Default fallback rating
-          status:
-            booking.status === BookingStatus.CHECKED_OUT
-              ? 'Replied'
-              : 'Need response',
-          guestName: booking.guest?.name || 'Guest',
-        };
-      });
+  /**
+   * No OTA review API is integrated and guests can't leave ratings, so there are no
+   * reviews to show (previously bookings were listed with an invented 5.0 rating).
+   */
+  async getChannelReviews(propertyId?: string): Promise<
+    Array<{
+      id: string;
+      bookingCode: string;
+      channel: string;
+      rating: number;
+      status: string;
+      guestName: string;
+    }>
+  > {
+    this.requirePropertyId(propertyId);
+    return [];
   }
 
   async getDynamicPricing(propertyId?: string) {
@@ -547,6 +487,10 @@ export class PortalService {
       take: 200,
     });
 
+    const applied = await this.getRecords(pid, 'dynamic-pricing-apply');
+
+    // adjustmentPercent is a suggestion (demand signal + latest simulation);
+    // currentPrice is the price actually in effect.
     return roomTypes.map((roomType) => {
       const relatedBookings = bookings.filter((booking) =>
         (booking.rooms || []).some(
@@ -556,12 +500,15 @@ export class PortalService {
       const occupancySignal = Math.min(1, relatedBookings.length / 25);
       const adjustment =
         Math.round((occupancySignal - 0.5) * 20) + simulationPercent;
-      const currentPrice = Math.max(
-        0,
-        Math.round((roomType.basePrice || 0) * (1 + adjustment / 100)),
+      const currentPrice = Math.round(toAmount(roomType.basePrice));
+      const lastApplied = applied.find(
+        (record) =>
+          this.pickStringFromUnknown(record.payload, 'roomTypeId') === roomType.id,
       );
-      const status =
-        adjustment > 5 ? 'Applied' : adjustment < -3 ? 'Review' : 'Scheduled';
+      const isApplied =
+        !!lastApplied &&
+        this.pickNumberFromUnknown(lastApplied.payload, 'newBasePrice') === currentPrice;
+      const status = isApplied ? 'Applied' : adjustment < -3 ? 'Review' : 'Suggested';
 
       return {
         id: roomType.id,
@@ -645,7 +592,7 @@ export class PortalService {
       title: expense.title || expense.category,
       interval: expense.recurringInterval || 'monthly',
       nextDueDate: expense.date,
-      amount: expense.amount,
+      amount: toAmount(expense.amount),
       status: expense.isActive ? 'Auto-pay' : 'Inactive',
     }));
   }
@@ -653,15 +600,17 @@ export class PortalService {
   async getEInvoices(propertyId?: string) {
     const pid = this.requirePropertyId(propertyId);
     const customInvoices = await this.getRecords(pid, 'e-invoice');
+    // Successful payments are invoiceable; no e-invoice provider is integrated, so
+    // none of them has actually been issued.
     const payments = await this.paymentRepo.find({
-      where: { propertyId: pid },
+      where: { propertyId: pid, status: PaymentStatus.COMPLETED },
       relations: ['booking', 'booking.guest'],
       order: { createdAt: 'DESC' },
       take: 120,
     });
 
     const paymentInvoices = payments.map((payment) => {
-      const year = payment.createdAt.getFullYear();
+      const year = toVnDateKey(payment.createdAt).slice(0, 4);
       const bookingCode =
         payment.booking?.bookingCode || payment.id.slice(0, 6).toUpperCase();
       const invoiceNo = `INV-${year}-${bookingCode}`;
@@ -670,13 +619,8 @@ export class PortalService {
         id: payment.id,
         invoiceNo,
         customerName: payment.booking?.guest?.name || 'Guest',
-        total: payment.amount,
-        status:
-          payment.status === PaymentStatus.COMPLETED
-            ? 'Issued'
-            : payment.status === PaymentStatus.FAILED
-              ? 'Rejected'
-              : 'Pending sign',
+        total: toAmount(payment.amount),
+        status: 'Pending sign',
         createdAt: payment.createdAt,
       };
     });
@@ -1084,12 +1028,28 @@ export class PortalService {
     });
   }
 
+  private requirePricingPercent(value: unknown, field: string): number {
+    if (
+      typeof value !== 'number' ||
+      !Number.isFinite(value) ||
+      value < PRICING_PERCENT_MIN ||
+      value > PRICING_PERCENT_MAX
+    ) {
+      throw new BadRequestException(
+        `${field} must be a number between ${PRICING_PERCENT_MIN} and ${PRICING_PERCENT_MAX}`,
+      );
+    }
+    return value;
+  }
+
   async simulateDynamicPricing(
     propertyId: string,
     userId: string,
     dto: { percent?: number },
   ) {
     const pid = this.requirePropertyId(propertyId);
+    const percent =
+      dto.percent === undefined ? 0 : this.requirePricingPercent(dto.percent, 'percent');
     const record = await this.createRecord({
       propertyId: pid,
       module: 'dynamic-pricing',
@@ -1097,9 +1057,9 @@ export class PortalService {
       title: 'Pricing simulation',
       status: 'Ready',
       createdBy: userId,
-      payload: { percent: dto.percent || 0 },
+      payload: { percent },
     });
-    return { id: record.id, percent: dto.percent || 0, status: record.status };
+    return { id: record.id, percent, status: record.status };
   }
 
   async applyDynamicPricing(
@@ -1108,6 +1068,10 @@ export class PortalService {
     dto: { roomTypeId: string; adjustmentPercent: number },
   ) {
     const pid = this.requirePropertyId(propertyId);
+    const adjustmentPercent = this.requirePricingPercent(
+      dto.adjustmentPercent,
+      'adjustmentPercent',
+    );
     const roomType = await this.roomTypeRepo.findOne({
       where: { id: dto.roomTypeId, propertyId: pid },
     });
@@ -1115,7 +1079,7 @@ export class PortalService {
 
     roomType.basePrice = Math.max(
       0,
-      Math.round((roomType.basePrice || 0) * (1 + dto.adjustmentPercent / 100)),
+      Math.round(toAmount(roomType.basePrice) * (1 + adjustmentPercent / 100)),
     );
     await this.roomTypeRepo.save(roomType);
 
@@ -1128,7 +1092,7 @@ export class PortalService {
       createdBy: userId,
       payload: {
         roomTypeId: roomType.id,
-        adjustmentPercent: dto.adjustmentPercent,
+        adjustmentPercent,
         newBasePrice: roomType.basePrice,
       },
     });
@@ -1136,7 +1100,7 @@ export class PortalService {
     return {
       roomTypeId: roomType.id,
       newBasePrice: roomType.basePrice,
-      adjustmentPercent: dto.adjustmentPercent,
+      adjustmentPercent,
     };
   }
 
@@ -1159,29 +1123,78 @@ export class PortalService {
     };
   }
 
-  async resyncChannels(propertyId: string, userId: string, channelId?: string) {
+  /**
+   * Pulls reservations through the real Channex integration. Other channel types have
+   * no sync API here, so they are recorded as "Not synced" instead of a fake success.
+   */
+  async resyncChannels(
+    propertyId: string,
+    actor: UserPayload,
+    channelId?: string,
+  ) {
     const pid = this.requirePropertyId(propertyId);
     const channels = await this.otaChannelRepo.find({
       where: channelId
         ? { propertyId: pid, id: channelId }
         : { propertyId: pid, isActive: true },
     });
-
-    for (const channel of channels) {
-      channel.lastSyncAt = new Date();
-      await this.otaChannelRepo.save(channel);
-      const log = this.syncLogRepo.create({
-        channelId: channel.id,
-        action: 'MANUAL_RESYNC',
-        direction: SyncDirection.PULL,
-        status: SyncStatus.SUCCESS,
-        details: { triggeredBy: userId },
-        duration: 0,
-      });
-      await this.syncLogRepo.save(log);
+    if (channelId && channels.length === 0) {
+      throw new NotFoundException('Channel not found');
     }
 
-    return { synced: channels.length };
+    const results: Array<{
+      channelId: string;
+      channelName: string;
+      status: 'SUCCESS' | 'FAILED' | 'NOT_SUPPORTED';
+      message?: string;
+    }> = [];
+
+    for (const channel of channels) {
+      if (channel.type !== 'channex') {
+        const message = `Manual re-sync is not supported for "${channel.type}" channels`;
+        await this.createRecord({
+          propertyId: pid,
+          module: 'channel-history',
+          type: 'resync',
+          title: `Re-sync not performed: ${channel.name}`,
+          status: 'Not synced',
+          createdBy: actor.id,
+          payload: { channelId: channel.id, channelName: channel.name, reason: message },
+        });
+        results.push({
+          channelId: channel.id,
+          channelName: channel.name,
+          status: 'NOT_SUPPORTED',
+          message,
+        });
+        continue;
+      }
+
+      try {
+        // Writes its own PENDING → SUCCESS/FAILED sync log and updates lastSyncAt
+        const outcome = await this.otaService.pullAndSyncReservations(channel.id, actor);
+        results.push({
+          channelId: channel.id,
+          channelName: channel.name,
+          status: 'SUCCESS',
+          message: `${outcome.total} reservations (${outcome.created} created, ${outcome.updated} updated)`,
+        });
+      } catch (error: unknown) {
+        results.push({
+          channelId: channel.id,
+          channelName: channel.name,
+          status: 'FAILED',
+          message: error instanceof Error ? error.message : 'Unknown error',
+        });
+      }
+    }
+
+    return {
+      synced: results.filter((r) => r.status === 'SUCCESS').length,
+      failed: results.filter((r) => r.status === 'FAILED').length,
+      notSupported: results.filter((r) => r.status === 'NOT_SUPPORTED').length,
+      results,
+    };
   }
 
   async createRecurringExpense(
@@ -1258,21 +1271,33 @@ export class PortalService {
     };
   }
 
+  /** No e-invoice provider is integrated: report what is pending instead of faking a submit. */
   async syncEInvoices(propertyId: string, userId: string) {
     const pid = this.requirePropertyId(propertyId);
-    const records = await this.portalRecordRepo.find({
-      where: { propertyId: pid, module: 'e-invoice', isActive: true },
+    const pending = await this.portalRecordRepo.count({
+      where: {
+        propertyId: pid,
+        module: 'e-invoice',
+        isActive: true,
+        status: 'Pending sign',
+      },
     });
 
-    records.forEach((record) => {
-      if (record.status === 'Pending sign') {
-        record.status = 'Submitted';
-        record.createdBy = userId;
-      }
+    await this.createRecord({
+      propertyId: pid,
+      module: 'e-invoice-sync',
+      type: 'sync',
+      title: 'E-invoice sync not performed',
+      status: 'Not synced',
+      createdBy: userId,
+      payload: { pending, reason: 'No e-invoice provider configured' },
     });
-    await this.portalRecordRepo.save(records);
 
-    return { synced: records.length };
+    return {
+      synced: 0,
+      pending,
+      message: 'No e-invoice provider configured; nothing was submitted',
+    };
   }
 
   async updateAccountProfile(
@@ -1281,9 +1306,25 @@ export class PortalService {
   ) {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found');
-    if (dto.name !== undefined) user.name = dto.name;
-    if (dto.phone !== undefined) user.phone = dto.phone;
-    if (dto.email !== undefined) user.email = dto.email;
+
+    // phone/email are unique & nullable: an empty string clears the value
+    const phone = dto.phone === undefined ? undefined : dto.phone.trim() || null;
+    const email =
+      dto.email === undefined ? undefined : dto.email.trim().toLowerCase() || null;
+    for (const [field, value] of [
+      ['phone', phone],
+      ['email', email],
+    ] as const) {
+      if (!value || value === user[field]) continue;
+      const taken = await this.userRepo.exists({
+        where: { [field]: value, id: Not(userId) },
+      });
+      if (taken) throw new ConflictException(`This ${field} is already in use`);
+    }
+
+    if (dto.name !== undefined) user.name = dto.name.trim();
+    if (phone !== undefined) user.phone = phone as string;
+    if (email !== undefined) user.email = email;
     const saved = await this.userRepo.save(user);
     return {
       id: saved.id,
@@ -1294,17 +1335,11 @@ export class PortalService {
     };
   }
 
+  /** UserService verifies the current password (incl. Google-only accounts) and history. */
   async updateAccountPassword(
     userId: string,
     dto: { currentPassword: string; newPassword: string },
   ) {
-    const user = await this.userRepo.findOne({ where: { id: userId } });
-    if (!user || !user.password) {
-      throw new BadRequestException('User password not found');
-    }
-
-    const ok = await bcrypt.compare(dto.currentPassword, user.password);
-    if (!ok) throw new BadRequestException('Current password is incorrect');
     await this.userService.changePassword(
       userId,
       dto.currentPassword,

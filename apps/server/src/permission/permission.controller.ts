@@ -11,6 +11,7 @@ import {
   Request,
   UseGuards,
   ForbiddenException,
+  BadRequestException,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -84,9 +85,10 @@ class UpdateCustomRoleDto {
 }
 
 class AssignCustomRoleDto {
+  // Optional: null unassigns; a string must match the :id path param
   @IsOptional()
   @IsString()
-  customRoleId: string | null;
+  customRoleId?: string | null;
 }
 
 // ── Controller ────────────────────────────────────────────────────────────────
@@ -247,6 +249,7 @@ export class PermissionController {
       dto.name,
       dto.description ?? null,
       dto.modules ?? dto.permissions ?? [],
+      req.user,
     );
   }
 
@@ -280,7 +283,7 @@ export class PermissionController {
       description: dto.description,
       modules: dto.modules,
       permissions: dto.permissions,
-    });
+    }, req.user);
   }
 
   @Delete('custom-roles/:id')
@@ -300,7 +303,7 @@ export class PermissionController {
   @Roles(ROLE.INTERNAL_USER, ROLE.ADMIN)
   @RequirePermission('entity.permission', 'manage')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Assign or unassign a custom role to/from a user' })
+  @ApiOperation({ summary: 'Assign custom role :id to a user (body { customRoleId: null } unassigns)' })
   assignCustomRole(
     @Param('id') id: string,
     @Param('userId') userId: string,
@@ -309,6 +312,10 @@ export class PermissionController {
   ) {
     const propertyId = req.user.propertyId;
     if (!propertyId) throw new ForbiddenException('No property associated with this account');
-    return this.permissionService.assignCustomRoleToUser(userId, dto.customRoleId, propertyId);
+    if (typeof dto?.customRoleId === 'string' && dto.customRoleId !== id) {
+      throw new BadRequestException('customRoleId does not match the role in the URL');
+    }
+    const customRoleId = dto?.customRoleId === null ? null : id;
+    return this.permissionService.assignCustomRoleToUser(req.user, userId, customRoleId, propertyId);
   }
 }

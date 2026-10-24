@@ -1,13 +1,10 @@
 import { getModuleKeyForPath, MODULES } from './modules';
-import { UserRole, useAuthStore } from '@/store/use-auth-store';
+import type { UserRole } from '@/store/use-auth-store';
 
 const FULL_ACCESS_ROLES: UserRole[] = ['admin'];
 
 // Always accessible regardless of modules
 const ALWAYS_ALLOWED: string[] = ['/dashboard', '/dashboard/account', '/dashboard/help'];
-
-// Only accessible to roles that can manage the property
-const MANAGER_ONLY_PATHS: string[] = ['/dashboard/settings'];
 
 export const canAccessPath = (
   role: UserRole | undefined,

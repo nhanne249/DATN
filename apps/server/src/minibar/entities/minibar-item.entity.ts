@@ -7,11 +7,13 @@ import {
   ManyToOne,
   JoinColumn,
   OneToMany,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Property } from '../../property/entities/property.entity';
 
 @Entity('minibar_items')
+@Index(['propertyId'])
 export class MinibarItem {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')

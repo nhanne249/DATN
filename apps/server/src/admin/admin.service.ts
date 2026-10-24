@@ -3,6 +3,15 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { Property } from '../property/entities/property.entity';
 import { User } from '../user/entities/user.entity';
+import { ROLE } from '../user/enum/role';
+import { LOCK_REASON, isTemporarilyLocked, lockedState, unlockedState } from '../user/user-lock';
+
+// Locks that restoring a property may lift; anything else (manual/admin locks) stays in place
+const PROPERTY_LOCK_REASONS = [
+  LOCK_REASON.PROPERTY_SUSPENDED,
+  LOCK_REASON.PROPERTY_REJECTED,
+  LOCK_REASON.PENDING_APPROVAL,
+];
 
 @Injectable()
 export class AdminService {
@@ -60,8 +69,8 @@ export class AdminService {
     property.status = 'active';
     await this.propertyRepo.save(property);
 
-    // Unlock the manager user
-    await this.userRepo.update({ propertyId }, { isLocked: false, failCount: 0 });
+    // A pending property only has its registrant, locked until approval
+    await this.userRepo.update({ propertyId }, unlockedState());
 
     return { success: true, status: 'active' };
   }
@@ -73,8 +82,7 @@ export class AdminService {
     property.status = 'rejected';
     await this.propertyRepo.save(property);
 
-    // Lock all users of this rejected property
-    await this.userRepo.update({ propertyId }, { isLocked: true });
+    await this.lockPropertyUsers(propertyId, LOCK_REASON.PROPERTY_REJECTED);
 
     return { success: true, status: 'rejected' };
   }
@@ -86,8 +94,7 @@ export class AdminService {
     property.status = 'suspended';
     await this.propertyRepo.save(property);
 
-    // Lock all users of this property and reset failCount
-    await this.userRepo.update({ propertyId }, { isLocked: true, failCount: 0 });
+    await this.lockPropertyUsers(propertyId, LOCK_REASON.PROPERTY_SUSPENDED);
 
     return { success: true, status: 'suspended' };
   }
@@ -99,8 +106,11 @@ export class AdminService {
     property.status = 'active';
     await this.propertyRepo.save(property);
 
-    // Unlock the manager user
-    await this.userRepo.update({ propertyId }, { isLocked: false, failCount: 0 });
+    // Only lift the locks the suspension/rejection placed — not unrelated manual or admin locks
+    await this.userRepo.update(
+      { propertyId, isLocked: true, lockReason: In(PROPERTY_LOCK_REASONS) },
+      unlockedState(),
+    );
 
     return { success: true, status: 'active' };
   }
@@ -109,10 +119,19 @@ export class AdminService {
     const property = await this.propertyRepo.findOne({ where: { id: propertyId } });
     if (!property) throw new NotFoundException('Property not found');
 
-    // Lock users first, then delete property
-    await this.userRepo.update({ propertyId }, { isLocked: true, propertyId: null });
+    // Lock users and revoke their sessions first, then delete property
+    await this.userRepo.update(
+      { propertyId },
+      { ...lockedState(LOCK_REASON.PROPERTY_DELETED), propertyId: null },
+    );
     await this.propertyRepo.delete(propertyId);
     return { success: true };
+  }
+
+  /** Revokes every session of the property and locks the users that weren't already locked. */
+  private async lockPropertyUsers(propertyId: string, reason: string) {
+    await this.userRepo.update({ propertyId }, { hashedRefreshToken: null });
+    await this.userRepo.update({ propertyId, isLocked: false }, lockedState(reason));
   }
 
   async getPropertyStats() {
@@ -140,6 +159,8 @@ export class AdminService {
         phone: true,
         role: true,
         isLocked: true,
+        lockedUntil: true,
+        lockReason: true,
         failCount: true,
         createdAt: true,
         propertyId: true,
@@ -152,18 +173,20 @@ export class AdminService {
   async toggleUserLock(userId: string, actorId: string) {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new Error('User not found');
+    if (user.id === actorId) throw new Error('Cannot lock/unlock your own account');
 
-    // Prevent admin from locking another admin (or themselves)
-    if (user.role === 'admin') {
+    // Unlocking is allowed for every account (incl. a temporarily locked-out admin) so it can be recovered
+    if (user.isLocked || (user.role === ROLE.ADMIN && isTemporarilyLocked(user))) {
+      Object.assign(user, unlockedState());
+      await this.userRepo.save(user);
+      return { isLocked: false };
+    }
+
+    // Admin accounts can't be locked from here
+    if (user.role === ROLE.ADMIN) {
       throw new Error('Cannot lock/unlock admin accounts');
     }
-
-    user.isLocked = !user.isLocked;
-    if (!user.isLocked) {
-      user.failCount = 0;
-      user.lockedAt = null;
-    }
-    await this.userRepo.save(user);
-    return { isLocked: user.isLocked };
+    await this.userRepo.update(user.id, lockedState(LOCK_REASON.ADMIN));
+    return { isLocked: true };
   }
 }

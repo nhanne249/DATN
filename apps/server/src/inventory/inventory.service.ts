@@ -16,6 +16,12 @@ import {
   CreateInventoryTransactionDto,
 } from './dto/inventory.dto';
 
+// Stock columns are decimal(12, 3)
+const roundStock = (value: number) => Math.round(value * 1000) / 1000;
+
+const scoped = (id: string, propertyId?: string) =>
+  propertyId ? { id, propertyId } : { id };
+
 @Injectable()
 export class InventoryService {
   constructor(
@@ -58,15 +64,16 @@ export class InventoryService {
   async updateItem(
     id: string,
     dto: UpdateInventoryItemDto,
+    propertyId?: string,
   ): Promise<InventoryItem> {
-    const item = await this.itemRepo.findOne({ where: { id } });
+    const item = await this.itemRepo.findOne({ where: scoped(id, propertyId) });
     if (!item) throw new NotFoundException('Inventory item not found');
     Object.assign(item, dto);
     return this.itemRepo.save(item);
   }
 
-  async deleteItem(id: string): Promise<void> {
-    const item = await this.itemRepo.findOne({ where: { id } });
+  async deleteItem(id: string, propertyId?: string): Promise<void> {
+    const item = await this.itemRepo.findOne({ where: scoped(id, propertyId) });
     if (!item) throw new NotFoundException('Inventory item not found');
     await this.itemRepo.remove(item);
   }
@@ -90,27 +97,29 @@ export class InventoryService {
     staffId: string,
   ): Promise<InventoryTransaction> {
     return this.dataSource.transaction(async (manager) => {
+      // Row lock serialises concurrent movements on the same item
       const item = await manager.findOne(InventoryItem, {
-        where: { id: dto.itemId },
+        where: { id: dto.itemId, propertyId: dto.propertyId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!item) throw new NotFoundException('Inventory item not found');
 
-      const stockBefore = item.currentStock;
+      const quantity = Number(dto.quantity);
+      const stockBefore = Number(item.currentStock) || 0;
       let stockAfter: number;
 
       if (dto.type === InventoryTransactionType.IN) {
-        stockAfter = stockBefore + dto.quantity;
+        stockAfter = roundStock(stockBefore + quantity);
       } else if (dto.type === InventoryTransactionType.OUT) {
-        if (stockBefore < dto.quantity) {
+        if (stockBefore < quantity) {
           throw new BadRequestException(
             `Insufficient stock. Available: ${stockBefore} ${item.unit}`,
           );
         }
-        stockAfter = stockBefore - dto.quantity;
+        stockAfter = roundStock(stockBefore - quantity);
       } else {
         // ADJUSTMENT — set absolute value
-        stockAfter = dto.quantity;
+        stockAfter = roundStock(quantity);
       }
 
       await manager.update(InventoryItem, item.id, {
@@ -120,6 +129,7 @@ export class InventoryService {
 
       const tx = manager.create(InventoryTransaction, {
         ...dto,
+        quantity,
         staffId,
         stockBefore,
         stockAfter,

@@ -6,10 +6,12 @@ import {
   UpdateDateColumn,
   ManyToOne,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { Property } from '../../property/entities/property.entity';
 
 @Entity('email_templates')
+@Index(['propertyId'])
 export class EmailTemplate {
   @PrimaryGeneratedColumn('uuid')
   id: string;

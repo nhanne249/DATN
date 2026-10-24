@@ -28,6 +28,14 @@ FROM node:20-alpine AS runner
 WORKDIR /app
 RUN npm install -g pm2
 
+ENV NODE_ENV=production
+ENV TZ=UTC
+# The project has no migrations yet, so the schema is still kept in sync by TypeORM.
+# Set DB_SYNCHRONIZE=false once migrations exist.
+ENV DB_SYNCHRONIZE=true
+# Mount a persistent volume here, otherwise uploaded images are lost on every redeploy
+ENV UPLOAD_DIR=/app/apps/server/public/uploads
+
 # Don't run as root
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs

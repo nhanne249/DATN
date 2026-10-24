@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -32,6 +32,14 @@ const ATTR_TYPES = [
   { value: 'select', label: 'Select (Gợi ý)' },
 ] as const;
 
+/** Derive an attribute key from its label (falls back to a unique key for non-latin labels). */
+function keyFromLabel(label: string): string {
+  return label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '') || `attr_${Date.now()}`;
+}
+
 function createEmptyAttribute(): AssetAttribute {
   return {
     key: `attr_${Date.now()}`,
@@ -49,23 +57,23 @@ export function SchemaDesigner({
   onSave,
   loading,
 }: SchemaDesignerProps) {
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [attributes, setAttributes] = useState<AssetAttribute[]>([]);
+  const [name, setName] = useState(() => (open && schema ? schema.name : ''));
+  const [description, setDescription] = useState(() => (open && schema ? schema.description || '' : ''));
+  const [attributes, setAttributes] = useState<AssetAttribute[]>(() =>
+    open ? (schema ? [...schema.attributes] : [createEmptyAttribute()]) : [],
+  );
 
-  useEffect(() => {
+  // Re-initialise the form when the dialog opens or the edited schema changes
+  // (state adjustment during render rather than setState in an effect).
+  const [lastInit, setLastInit] = useState({ open, schema });
+  if (lastInit.open !== open || lastInit.schema !== schema) {
+    setLastInit({ open, schema });
     if (open) {
-      if (schema) {
-        setName(schema.name);
-        setDescription(schema.description || '');
-        setAttributes([...schema.attributes]);
-      } else {
-        setName('');
-        setDescription('');
-        setAttributes([createEmptyAttribute()]);
-      }
+      setName(schema ? schema.name : '');
+      setDescription(schema ? schema.description || '' : '');
+      setAttributes(schema ? [...schema.attributes] : [createEmptyAttribute()]);
     }
-  }, [open, schema]);
+  }
 
   const addAttribute = () => {
     setAttributes([...attributes, createEmptyAttribute()]);
@@ -84,10 +92,7 @@ export function SchemaDesigner({
     updated[index] = { ...updated[index], [field]: value };
     // Auto-generate key from label
     if (field === 'label') {
-      updated[index].key = value
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '_')
-        .replace(/^_|_$/g, '') || `attr_${Date.now()}`;
+      updated[index].key = keyFromLabel(String(value));
     }
     setAttributes(updated);
   };

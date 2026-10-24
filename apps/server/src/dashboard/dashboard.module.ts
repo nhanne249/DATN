@@ -20,6 +20,7 @@ import { User } from '../user/entities/user.entity';
 import { AuditLog } from '../audit-log/entities/audit-log.entity';
 import { WebsiteConfig } from '../website/entities/website-config.entity';
 import { PortalRecord } from './entities/portal-record.entity';
+import { Task } from '../task/entities/task.entity';
 import { UserModule } from '../user/user.module';
 import { OtaModule } from '../ota/ota.module';
 
@@ -41,6 +42,7 @@ import { OtaModule } from '../ota/ota.module';
       AuditLog,
       WebsiteConfig,
       PortalRecord,
+      Task,
     ]),
     FinanceModule,
   ],

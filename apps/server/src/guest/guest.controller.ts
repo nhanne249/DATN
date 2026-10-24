@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -20,6 +21,7 @@ import { GuestService } from './guest.service';
 import { CreateGuestDto } from './dto/create-guest.dto';
 import { UpdateGuestDto } from './dto/update-guest.dto';
 import { Guest } from './entities/guest.entity';
+import { ScopedPropertyId } from '../booking/scoped-property-id.decorator';
 import { AuditLog } from '../audit-log/decorators/audit-log.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -59,8 +61,8 @@ export class GuestController {
   @ApiOperation({ summary: 'Get a guest by ID' })
   @ApiResponse({ status: 200, type: Guest })
   @RequirePermission('entity.customer', 'view')
-  findOne(@Param('id') id: string) {
-    return this.guestService.findOne(id);
+  findOne(@Param('id', ParseUUIDPipe) id: string, @ScopedPropertyId() propertyId?: string) {
+    return this.guestService.findOne(id, propertyId);
   }
 
   @Patch(':id')
@@ -68,16 +70,21 @@ export class GuestController {
   @ApiOperation({ summary: 'Update a guest' })
   @ApiResponse({ status: 200, type: Guest })
   @RequirePermission('entity.customer', 'update')
-  update(@Param('id') id: string, @Body() dto: UpdateGuestDto) {
-    return this.guestService.update(id, dto);
+  update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateGuestDto,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.guestService.update(id, dto, propertyId);
   }
 
   @Delete(':id')
   @AuditLog('DELETE_GUEST')
   @ApiOperation({ summary: 'Delete a guest' })
   @ApiResponse({ status: 200, description: 'Guest deleted successfully' })
+  @ApiResponse({ status: 400, description: 'Guest has bookings' })
   @RequirePermission('entity.customer', 'delete')
-  remove(@Param('id') id: string) {
-    return this.guestService.remove(id);
+  remove(@Param('id', ParseUUIDPipe) id: string, @ScopedPropertyId() propertyId?: string) {
+    return this.guestService.remove(id, propertyId);
   }
 }

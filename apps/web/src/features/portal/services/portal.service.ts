@@ -27,7 +27,8 @@ export interface CalendarShareItem {
   name: string;
   scope: string;
   audience: string;
-  expiresAt: string;
+  /** null = link never expires */
+  expiresAt: string | null;
   status: string;
   url: string;
 }

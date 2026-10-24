@@ -7,12 +7,15 @@ import {
   ManyToOne,
   OneToMany,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { Property } from '../../property/entities/property.entity';
 import { Booking } from '../../booking/entities/booking.entity';
 
 @Entity('guests')
+@Index(['propertyId', 'phone'])
+@Index(['propertyId', 'email'])
 export class Guest {
   @ApiProperty()
   @PrimaryGeneratedColumn('uuid')

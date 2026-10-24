@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useRef } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Tabs as RadixTabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs as RadixTabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { FileText, Save, PenSquare, X, Type, Code } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { useAuthStore } from '@/store/use-auth-store';
@@ -148,11 +149,99 @@ const DEFAULT_DEPOSIT_TEMPLATE = `
 </div>
 `;
 
+/** Wrap template HTML into a standalone document for sandboxed iframes. */
+const buildTemplateDocument = (html: string, extraCss = '') => `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+html, body { margin: 0; background: #fff; color: #000; }
+body { padding: 32px; font-family: Arial, sans-serif; box-sizing: border-box; }
+${extraCss}
+</style></head><body>${html}</body></html>`;
+
+const EDITOR_CANVAS_CSS = `
+body { min-height: 100%; outline: none; }
+table { border-collapse: collapse; width: 100%; }
+td, th { border: 1px dashed #ccc; padding: 4px; }
+`;
+
+/**
+ * Read-only preview of template HTML. Rendered inside an iframe with an empty
+ * sandbox (no scripts, no same-origin, no forms) so stored HTML can never run code.
+ */
+function TemplatePreviewFrame({ html, title, className, style }: { html: string; title: string; className?: string; style?: React.CSSProperties }) {
+    return (
+        <iframe
+            title={title}
+            sandbox=""
+            srcDoc={buildTemplateDocument(html)}
+            className={className}
+            style={{ border: 0, ...style }}
+        />
+    );
+}
+
+/**
+ * WYSIWYG editor for template HTML. The document lives in an iframe sandboxed
+ * WITHOUT allow-scripts (only allow-same-origin so this page can drive
+ * designMode/execCommand), so event-handler attributes or <script> tags in the
+ * stored template are inert.
+ */
+function SandboxedWordEditor({ initialHtml, onChange }: { initialHtml: string; onChange: (html: string) => void }) {
+    const iframeRef = useRef<HTMLIFrameElement>(null);
+    // Captured once on mount: re-assigning srcDoc on every keystroke would reset the caret.
+    const [initialDoc] = useState(() => buildTemplateDocument(initialHtml, EDITOR_CANVAS_CSS));
+
+    const getDoc = () => iframeRef.current?.contentDocument ?? null;
+
+    const emitChange = () => {
+        const doc = getDoc();
+        if (doc?.body) onChange(doc.body.innerHTML);
+    };
+
+    const handleLoad = () => {
+        const doc = getDoc();
+        if (!doc) return;
+        doc.designMode = 'on';
+        doc.addEventListener('input', emitChange);
+    };
+
+    const execCommand = (cmd: string, arg?: string) => {
+        const doc = getDoc();
+        if (!doc) return;
+        iframeRef.current?.contentWindow?.focus();
+        doc.execCommand(cmd, false, arg);
+        emitChange();
+    };
+
+    return (
+        <div className="flex flex-col h-full bg-white text-black">
+            <div className="bg-zinc-100 border-b p-2 flex gap-1 flex-wrap sticky top-0 z-10 shadow-sm">
+                <Button type="button" variant="outline" size="sm" onClick={() => execCommand('bold')} className="h-8 w-8 p-0"><b>B</b></Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => execCommand('italic')} className="h-8 w-8 p-0"><i>I</i></Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => execCommand('underline')} className="h-8 w-8 p-0"><u>U</u></Button>
+                <div className="w-px h-6 bg-zinc-300 mx-1 self-center" />
+                <Button type="button" variant="outline" size="sm" onClick={() => execCommand('justifyLeft')} className="h-8 px-2 font-mono">L</Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => execCommand('justifyCenter')} className="h-8 px-2 font-mono">C</Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => execCommand('justifyRight')} className="h-8 px-2 font-mono">R</Button>
+                <div className="w-px h-6 bg-zinc-300 mx-1 self-center" />
+                <Button type="button" variant="outline" size="sm" onClick={() => execCommand('insertOrderedList')} className="h-8 px-2">1.</Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => execCommand('insertUnorderedList')} className="h-8 px-2">&bull;</Button>
+            </div>
+            <iframe
+                ref={iframeRef}
+                title="Trình soạn thảo mẫu in"
+                sandbox="allow-same-origin"
+                srcDoc={initialDoc}
+                onLoad={handleLoad}
+                className="flex-1 w-full border-0"
+            />
+        </div>
+    );
+}
+
 export default function TemplatesPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || process.env.NEXT_PUBLIC_DEFAULT_PROPERTY_ID || '';
-    const [templates, setTemplates] = useState<{ id?: string, type: string, content: string }[]>([]);
-    const [loading, setLoading] = useState(true);
+    const queryClient = useQueryClient();
     const [viewingType, setViewingType] = useState('invoice');
 
     // Modal Edit State
@@ -161,25 +250,14 @@ export default function TemplatesPage() {
     const [editorMode, setEditorMode] = useState<'word' | 'html'>('word');
     const [isSaving, setIsSaving] = useState(false);
 
-    // Quick Reference block
-    const editorRef = useRef<HTMLDivElement>(null);
-
-    useEffect(() => {
-        if (!propertyId) return;
-        fetchData();
-    }, [propertyId]);
-
-    const fetchData = async () => {
-        setLoading(true);
-        try {
+    const { data: templates = [], isLoading: loading } = useQuery({
+        queryKey: ['print-templates', propertyId],
+        queryFn: async () => {
             const res = await axiosInstance.get('/settings/print-templates', { params: { propertyId } });
-            setTemplates(res.data || []);
-        } catch (error) {
-            console.error("Error fetching templates", error);
-        } finally {
-            setLoading(false);
-        }
-    };
+            return (res.data || []) as { id?: string, type: string, content: string }[];
+        },
+        enabled: !!propertyId,
+    });
 
     const getCurrentTemplateContent = (type: string) => {
         const tpl = templates.find((t: any) => t.type === type);
@@ -191,25 +269,6 @@ export default function TemplatesPage() {
         setEditorContent(getCurrentTemplateContent(viewingType));
         setEditorMode('word');
         setIsEditModalOpen(true);
-    };
-
-    // Keep editor ref synced when in word mode
-    useEffect(() => {
-        if (editorMode === 'word' && editorRef.current && editorRef.current.innerHTML !== editorContent) {
-            editorRef.current.innerHTML = editorContent;
-        }
-    }, [editorContent, editorMode]);
-
-    const handleWordInput = () => {
-        if (editorRef.current) {
-            setEditorContent(editorRef.current.innerHTML);
-        }
-    };
-
-    const execCommand = (cmd: string, arg?: string) => {
-        document.execCommand(cmd, false, arg);
-        handleWordInput();
-        editorRef.current?.focus();
     };
 
     const handleSave = async () => {
@@ -224,7 +283,7 @@ export default function TemplatesPage() {
             await axiosInstance.post('/settings/print-templates', payload);
             toast.success('Đã lưu mẫu in thành công');
             setIsEditModalOpen(false);
-            fetchData();
+            queryClient.invalidateQueries({ queryKey: ['print-templates', propertyId] });
         } catch (error: any) {
             toast.error(error?.response?.data?.message || error?.message || 'Lỗi khi lưu mẫu in');
         } finally {
@@ -259,10 +318,11 @@ export default function TemplatesPage() {
                 </CardHeader>
                 <CardContent className="pt-6 relative">
                     <div className="bg-gray-50 p-6 rounded-lg border border-gray-200 flex justify-center custom-scrollbar max-h-[700px] overflow-auto">
-                        <div
-                            className="bg-white p-8 shadow-md rounded pointer-events-none opacity-90"
-                            style={{ width: '210mm', minHeight: '297mm', transform: 'scale(0.85)', transformOrigin: 'top center' }}
-                            dangerouslySetInnerHTML={{ __html: getCurrentTemplateContent(viewingType) }}
+                        <TemplatePreviewFrame
+                            title="Xem trước mẫu in"
+                            html={getCurrentTemplateContent(viewingType)}
+                            className="bg-white shadow-md rounded opacity-90 flex-shrink-0"
+                            style={{ width: '210mm', height: '297mm', transform: 'scale(0.85)', transformOrigin: 'top center' }}
                         />
                     </div>
                 </CardContent>
@@ -314,38 +374,7 @@ export default function TemplatesPage() {
 
                             <div className="flex-1 min-h-0 custom-scrollbar relative bg-[#1e1e1e]">
                                 {editorMode === 'word' ? (
-                                    <div className="flex flex-col h-full bg-white text-black">
-                                        <div className="bg-zinc-100 border-b p-2 flex gap-1 flex-wrap sticky top-0 z-10 shadow-sm">
-                                            <Button type="button" variant="outline" size="sm" onClick={() => execCommand('bold')} className="h-8 w-8 p-0"><b>B</b></Button>
-                                            <Button type="button" variant="outline" size="sm" onClick={() => execCommand('italic')} className="h-8 w-8 p-0"><i>I</i></Button>
-                                            <Button type="button" variant="outline" size="sm" onClick={() => execCommand('underline')} className="h-8 w-8 p-0"><u>U</u></Button>
-                                            <div className="w-px h-6 bg-zinc-300 mx-1 self-center" />
-                                            <Button type="button" variant="outline" size="sm" onClick={() => execCommand('justifyLeft')} className="h-8 px-2 font-mono">L</Button>
-                                            <Button type="button" variant="outline" size="sm" onClick={() => execCommand('justifyCenter')} className="h-8 px-2 font-mono">C</Button>
-                                            <Button type="button" variant="outline" size="sm" onClick={() => execCommand('justifyRight')} className="h-8 px-2 font-mono">R</Button>
-                                            <div className="w-px h-6 bg-zinc-300 mx-1 self-center" />
-                                            <Button type="button" variant="outline" size="sm" onClick={() => execCommand('insertOrderedList')} className="h-8 px-2">1.</Button>
-                                            <Button type="button" variant="outline" size="sm" onClick={() => execCommand('insertUnorderedList')} className="h-8 px-2">•</Button>
-                                            <div className="w-px h-6 bg-zinc-300 mx-1 self-center" />
-                                            {/* Thêm style để hiển thị tốt */}
-                                            <style>{`
-                                                .editor-canvas table {
-                                                    border-collapse: collapse;
-                                                    width: 100%;
-                                                }
-                                                .editor-canvas td, .editor-canvas th {
-                                                    border: 1px dashed #ccc;
-                                                    padding: 4px;
-                                                }
-                                            `}</style>
-                                        </div>
-                                        <div
-                                            ref={editorRef}
-                                            className="flex-1 p-6 overflow-y-auto editor-canvas focus:outline-none"
-                                            contentEditable
-                                            onInput={handleWordInput}
-                                        />
-                                    </div>
+                                    <SandboxedWordEditor initialHtml={editorContent} onChange={setEditorContent} />
                                 ) : (
                                     <textarea
                                         className="w-full h-full p-6 bg-[#1e1e1e] text-[13px] text-[#d4d4d4] font-mono resize-none focus:outline-none custom-scrollbar leading-relaxed"
@@ -366,14 +395,11 @@ export default function TemplatesPage() {
                             </div>
 
                             <div className="flex-1 overflow-y-auto custom-scrollbar pt-14 pb-8 flex justify-center w-full">
-                                <div
-                                    className="bg-white text-black p-8 shadow-2xl rounded-sm"
-                                    style={{
-                                        width: '210mm',
-                                        minHeight: '297mm',
-                                        pointerEvents: 'none',
-                                    }}
-                                    dangerouslySetInnerHTML={{ __html: editorContent }}
+                                <TemplatePreviewFrame
+                                    title="Xem trước trực tiếp"
+                                    html={editorContent}
+                                    className="bg-white shadow-2xl rounded-sm flex-shrink-0"
+                                    style={{ width: '210mm', height: '297mm' }}
                                 />
                             </div>
                         </div>

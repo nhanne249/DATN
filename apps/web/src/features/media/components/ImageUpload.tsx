@@ -1,10 +1,13 @@
 'use client';
 
 import { useState, useRef } from 'react';
-import { Button } from '@/components/ui/button';
 import { ImagePlus, X, Loader2 } from 'lucide-react';
 import { mediaService } from '../services/media.service';
 import { toast } from 'sonner';
+
+// Must match the server's upload whitelist (jpg/jpeg/png/webp/gif, max 5 MB)
+const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 
 interface ImageUploadProps {
     value: string[];
@@ -16,16 +19,37 @@ export function ImageUpload({ value, onChange, onRemove }: ImageUploadProps) {
     const [isUploading, setIsUploading] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
-    const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const files = e.target.files;
-        if (!files || files.length === 0) return;
+    const resetInput = () => {
+        if (fileInputRef.current) fileInputRef.current.value = '';
+    };
 
+    const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const files = Array.from(e.target.files || []);
+        if (files.length === 0) return;
+
+        const validFiles = files.filter((file) => {
+            if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+                toast.error(`"${file.name}" không được hỗ trợ. Chỉ chấp nhận ảnh JPG, PNG, WEBP hoặc GIF.`);
+                return false;
+            }
+            if (file.size > MAX_IMAGE_SIZE) {
+                toast.error(`"${file.name}" vượt quá dung lượng tối đa 5 MB.`);
+                return false;
+            }
+            return true;
+        });
+
+        if (validFiles.length === 0) {
+            resetInput();
+            return;
+        }
+
+        const uploadedUrls: string[] = [];
         try {
             setIsUploading(true);
-            const uploadedUrls = [];
-            
-            for (let i = 0; i < files.length; i++) {
-                const response = await mediaService.upload(files[i]);
+
+            for (const file of validFiles) {
+                const response = await mediaService.upload(file);
                 uploadedUrls.push(response.data.url);
             }
 
@@ -33,10 +57,12 @@ export function ImageUpload({ value, onChange, onRemove }: ImageUploadProps) {
             toast.success('Đã tải ảnh lên thành công');
         } catch (error) {
             console.error('Upload failed', error);
-            toast.error('Lỗi khi tải ảnh lên');
+            // Keep the images that were uploaded before the failure
+            if (uploadedUrls.length > 0) onChange([...value, ...uploadedUrls]);
+            toast.error(error instanceof Error && error.message ? error.message : 'Lỗi khi tải ảnh lên');
         } finally {
             setIsUploading(false);
-            if (fileInputRef.current) fileInputRef.current.value = '';
+            resetInput();
         }
     };
 
@@ -80,7 +106,7 @@ export function ImageUpload({ value, onChange, onRemove }: ImageUploadProps) {
             <input
                 type="file"
                 multiple
-                accept="image/*"
+                accept={ALLOWED_IMAGE_TYPES.join(',')}
                 className="hidden"
                 ref={fileInputRef}
                 onChange={handleUpload}
