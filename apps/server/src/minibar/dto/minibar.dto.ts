@@ -40,6 +40,11 @@ export class CreateMinibarItemDto {
   @IsOptional()
   @IsString()
   imageUrl?: string;
+
+  @ApiProperty({ required: false, default: true })
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
 }
 
 export class UpdateMinibarItemDto {

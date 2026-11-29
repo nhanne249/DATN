@@ -11,6 +11,12 @@ import axiosInstance from '@/lib/axios';
 import { toast } from 'sonner';
 import { Pencil, Trash2 } from 'lucide-react';
 
+const CATEGORY_TYPE_LABELS: Record<string, string> = {
+    guest: 'Khách',
+    expense: 'Chi phí',
+    booking: 'Đặt phòng',
+};
+
 export default function CategoriesPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || '';
@@ -53,7 +59,7 @@ export default function CategoriesPage() {
                             <div key={c.id} className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-100/50 px-4 py-3">
                                 <div className="flex items-center gap-3">
                                     <span className="text-sm text-gray-700">{c.name}</span>
-                                    <span className="text-xs text-gray-400 bg-gray-200 px-2 py-0.5 rounded">{c.type === 'guest' ? 'Khách' : 'Đặt phòng'}</span>
+                                    <span className="text-xs text-gray-400 bg-gray-200 px-2 py-0.5 rounded">{CATEGORY_TYPE_LABELS[c.type] || c.type}</span>
                                 </div>
                                 <div className="flex items-center gap-1">
                                     <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => { setForm({ name: c.name, type: c.type }); setEditingId(c.id); setDialog('edit'); }}><Pencil className="h-4 w-4" /></Button>
@@ -74,6 +80,7 @@ export default function CategoriesPage() {
                             <SelectTrigger><SelectValue /></SelectTrigger>
                             <SelectContent>
                                 <SelectItem value="guest">Khách</SelectItem>
+                                <SelectItem value="expense">Chi phí</SelectItem>
                                 <SelectItem value="booking">Đặt phòng</SelectItem>
                             </SelectContent>
                         </Select>

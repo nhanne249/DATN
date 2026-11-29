@@ -10,9 +10,11 @@ import { Download, Calendar as CalendarIcon, Hotel, LogIn, LogOut, CheckCircle2 
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { useAuthStore } from '@/store/use-auth-store';
 import { useOperationsReport } from '@/features/bookings/hooks/use-reports';
+import { downloadCsvReport } from '@/features/bookings/services/report.service';
 import { Skeleton } from '@/components/ui/skeleton';
 import { subDays, startOfMonth, endOfMonth, format } from 'date-fns';
 import { useMemo } from 'react';
+import { toast } from 'sonner';
 
 // data from api
 
@@ -55,6 +57,27 @@ export default function OperationsReportPage() {
     const data = reportData?.data || [];
     const kpi = reportData?.kpi || { avgOcc: 0, totalCheckIn: 0, totalCheckOut: 0, cleanPercent: 0 };
 
+    const handleExport = () => {
+        downloadCsvReport(`bao-cao-van-hanh-${start}-${end}.csv`, [
+            {
+                title: `Tổng quan Vận hành (${start} đến ${end})`,
+                headers: ['Chỉ tiêu', 'Giá trị'],
+                rows: [
+                    ['Công suất trung bình (%)', kpi.avgOcc ?? 0],
+                    ['Tổng khách đến (Check-In)', kpi.totalCheckIn ?? 0],
+                    ['Tổng khách đi (Check-Out)', kpi.totalCheckOut ?? 0],
+                    ['Tỷ lệ phòng sạch / ngày (%)', kpi.cleanPercent ?? 0],
+                ],
+            },
+            {
+                title: 'Lưu lượng Lưu trú theo ngày',
+                headers: ['Ngày', 'Khách đến (Check-In)', 'Khách đi (Check-Out)', 'Công suất phòng (%)'],
+                rows: data.map((row: any) => [row.date || '', row.checkIn ?? 0, row.checkOut ?? 0, row.occ ?? 0]),
+            },
+        ]);
+        toast.success('Đã xuất báo cáo vận hành (.csv)');
+    };
+
     return (
         <div className="space-y-6">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
@@ -85,7 +108,12 @@ export default function OperationsReportPage() {
                             <SelectItem value="custom">Tùy chỉnh...</SelectItem>
                         </SelectContent>
                     </Select>
-                    <Button variant="outline" className="border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-600">
+                    <Button
+                        variant="outline"
+                        className="border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-600"
+                        onClick={handleExport}
+                        disabled={isLoading}
+                    >
                         <Download className="w-4 h-4 mr-2" />
                         Xuất báo cáo
                     </Button>

@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, Filter, Layers, Plus } from 'lucide-react';
-import { format, addDays, subDays, startOfDay, differenceInCalendarDays, isSameDay } from 'date-fns';
+import { format, addDays, subDays, startOfDay, isSameDay } from 'date-fns';
 import { vi } from 'date-fns/locale';
 import { useQueryClient } from '@tanstack/react-query';
 import { BookingModal } from '@/features/bookings/components/BookingModal';
@@ -14,6 +14,7 @@ import { useAuthStore } from '@/store/use-auth-store';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useBookings, useBooking, useBookingMutation, invalidateBookingQueries } from '@/features/bookings/hooks/use-bookings';
+import { buildCheckoutRequest, countNights } from '@/features/bookings/stay';
 import { useRoomTypes } from '@/features/rooms/hooks/use-rooms';
 import { useServices } from '@/features/bookings/hooks/use-services';
 import { useProperty } from '@/features/settings/hooks/use-settings';
@@ -61,8 +62,17 @@ const PAYMENT_STATUS_LABEL: Record<string, string> = {
     REFUNDED: 'Hoàn tiền',
 };
 
+/** The first real room of the booking (the calendar adds virtual `unassigned_*` slots). */
 const getAssignedRoomId = (booking?: Booking | null): string =>
-    booking?.bookingRooms?.find((br) => br.roomId)?.roomId || '';
+    booking?.bookingRooms?.find((br) => br.roomId && !br.roomId.startsWith('unassigned_'))?.roomId || '';
+
+/** Edit-form values for a booking. */
+const editFormFrom = (booking: Booking): EditBookingData => ({
+    checkIn: format(new Date(booking.checkIn), DATETIME_LOCAL),
+    checkOut: format(new Date(booking.checkOut), DATETIME_LOCAL),
+    status: booking.status,
+    roomId: getAssignedRoomId(booking),
+});
 
 const getRoomLabel = (booking?: Booking | null): string => {
     const rooms = booking?.bookingRooms || [];
@@ -74,7 +84,7 @@ const getRoomLabel = (booking?: Booking | null): string => {
 };
 
 const getNights = (booking: Pick<Booking, 'checkIn' | 'checkOut'>): number =>
-    Math.max(1, differenceInCalendarDays(new Date(booking.checkOut), new Date(booking.checkIn)));
+    countNights(booking.checkIn, booking.checkOut);
 
 export default function CalendarPage() {
     const { activePropertyId: propertyId } = useAuthStore();
@@ -103,11 +113,16 @@ export default function CalendarPage() {
         const bookings = Array.isArray(bookingsRaw) ? bookingsRaw : [];
 
         bookings.forEach((b) => {
-            if (!b.bookingRooms?.length) {
+            // Room-less bookings, and bookings with rooms sold but not placed yet (OTA overbooking)
+            const pending = b.unassignedRooms?.length ?? 0;
+            if (!b.bookingRooms?.length || pending > 0) {
                 const vRoomId = `unassigned_${b.id}`;
+                const partial = !!b.bookingRooms?.length;
                 virtualRooms.push({
                     id: vRoomId,
-                    roomNumber: `Đơn ${b.code || b.bookingCode}`,
+                    roomNumber: partial
+                        ? `Đơn ${b.code || b.bookingCode} (+${pending} chưa xếp)`
+                        : `Đơn ${b.code || b.bookingCode}`,
                     floor: '-',
                     isVirtual: true
                 });
@@ -136,6 +151,8 @@ export default function CalendarPage() {
             const newBookingRooms = (b.bookingRooms || []).map((br) =>
                 br.roomId ? br : { ...br, roomId: `unassigned_${b.id}` }
             );
+            // Also show the stay on the "waiting for a room" row while rooms are still unplaced
+            if (b.unassignedRooms?.length) newBookingRooms.push({ roomId: `unassigned_${b.id}` } as any);
             return { ...b, bookingRooms: newBookingRooms };
         });
     }, [bookingsRaw]);
@@ -218,7 +235,8 @@ export default function CalendarPage() {
 
     // Drag Handlers
     const handleCellMouseDown = (room: any, type: any, date: Date, e: React.MouseEvent) => {
-        if (room.id === null) return;
+        // The "unassigned bookings" rows are not real rooms: nothing can be booked on them
+        if (room.id === null || room.isVirtual) return;
         e.preventDefault(); // prevent text selection
         setIsDragging(true);
         setDragStart({ roomId: room.id, roomTypeId: type.id, roomName: `${type.name} - ${room.roomNumber}`, date });
@@ -233,7 +251,7 @@ export default function CalendarPage() {
     };
 
     const handleCellMouseUp = (room: any, type: any, date: Date) => {
-        if (room.id === null) {
+        if (room.id === null || room.isVirtual) {
             setIsDragging(false);
             setDragStart(null);
             setDragCurrent(null);
@@ -281,14 +299,26 @@ export default function CalendarPage() {
         setIsEditingBooking(false);
         setQuantityDrafts({});
         setNewService({ serviceId: '', quantity: 1, unitPrice: 0, customName: '' });
-        setEditBookingData({
-            checkIn: format(new Date(booking.checkIn), DATETIME_LOCAL),
-            checkOut: format(new Date(booking.checkOut), DATETIME_LOCAL),
-            status: booking.status,
-            roomId: getAssignedRoomId(booking),
-        });
+        setEditBookingData(editFormFrom(booking));
         setSelectedBookingId(booking.id);
     };
+
+    // Edit mode starts from the freshest copy (the detail once loaded) and "Hủy" throws the
+    // draft away, so an abandoned change can never be saved later with another edit.
+    const startEditingBooking = () => {
+        if (!selectedBooking) return;
+        setEditBookingData(editFormFrom(selectedBooking));
+        setIsEditingBooking(true);
+    };
+
+    const cancelEditingBooking = () => {
+        if (selectedBooking) setEditBookingData(editFormFrom(selectedBooking));
+        setIsEditingBooking(false);
+    };
+
+    /** What the (read-only unless editing) form shows. */
+    const bookingFormValues: EditBookingData =
+        isEditingBooking || !selectedBooking ? editBookingData : editFormFrom(selectedBooking);
 
     const closeBookingDetails = () => {
         setSelectedBookingId(null);
@@ -356,12 +386,7 @@ export default function CalendarPage() {
     const handleCheckout = async () => {
         if (!selectedBooking) return;
         try {
-            // Early/late checkout: the server re-prices the booking by the actual nights.
-            await updateBooking({
-                id: selectedBooking.id,
-                data: { status: 'CHECKED_OUT', checkOut: new Date().toISOString() },
-                successMessage: 'Khách đã trả phòng, hệ thống đã tính lại tiền phòng theo số đêm thực tế',
-            });
+            await updateBooking({ id: selectedBooking.id, ...buildCheckoutRequest(selectedBooking) });
             closeBookingDetails();
         } catch {
             // the mutation shows the server's error message
@@ -489,7 +514,7 @@ export default function CalendarPage() {
         try {
             const checkIn = new Date(booking.checkIn);
             const checkOut = new Date(booking.checkOut);
-            const nights = Math.max(1, differenceInCalendarDays(checkOut, checkIn));
+            const nights = countNights(checkIn, checkOut);
 
             let servicesHtml = '';
             for (const s of bookingServices) {
@@ -581,11 +606,12 @@ export default function CalendarPage() {
         setServiceBusy(true);
         try {
             // The server adds the usage AND adjusts the booking totals — no booking PATCH needed.
-            await bookingService.addServiceUsage(selectedBooking.id, {
-                serviceName,
-                quantity,
-                priceAtBooking: unitPrice,
-            });
+            await bookingService.addServiceUsage(
+                selectedBooking.id,
+                isCustom
+                    ? { serviceName, quantity, priceAtBooking: unitPrice }
+                    : { serviceId: newService.serviceId, quantity, priceAtBooking: unitPrice },
+            );
             setNewService({ serviceId: '', quantity: 1, unitPrice: 0, customName: '' });
             if (isCustom) {
                 // a custom name creates a new catalog service on the server
@@ -973,7 +999,7 @@ export default function CalendarPage() {
                                                 <input
                                                     type="datetime-local"
                                                     className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900 [color-scheme:light]"
-                                                    value={editBookingData.checkIn}
+                                                    value={bookingFormValues.checkIn}
                                                     onChange={e => setEditBookingData({ ...editBookingData, checkIn: e.target.value })}
                                                 />
                                             </div>
@@ -982,7 +1008,7 @@ export default function CalendarPage() {
                                                 <input
                                                     type="datetime-local"
                                                     className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900 [color-scheme:light]"
-                                                    value={editBookingData.checkOut}
+                                                    value={bookingFormValues.checkOut}
                                                     onChange={e => setEditBookingData({ ...editBookingData, checkOut: e.target.value })}
                                                 />
                                             </div>
@@ -993,7 +1019,7 @@ export default function CalendarPage() {
                                                 <label className="block text-xs text-gray-400 uppercase mb-1">Phòng xếp (Gán phòng)</label>
                                                 <select
                                                     className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900"
-                                                    value={editBookingData.roomId || ''}
+                                                    value={bookingFormValues.roomId || ''}
                                                     onChange={e => setEditBookingData({ ...editBookingData, roomId: e.target.value })}
                                                 >
                                                     <option value="">-- Chưa xếp phòng --</option>
@@ -1010,7 +1036,7 @@ export default function CalendarPage() {
                                                 <label className="block text-xs text-gray-400 uppercase mb-1">Trạng thái</label>
                                                 <select
                                                     className="w-full bg-gray-50 border border-gray-200 rounded p-2 text-gray-900"
-                                                    value={editBookingData.status}
+                                                    value={bookingFormValues.status}
                                                     onChange={e => setEditBookingData({ ...editBookingData, status: e.target.value as BookingStatus })}
                                                 >
                                                     <option value="PENDING">Chờ xác nhận</option>
@@ -1194,7 +1220,7 @@ export default function CalendarPage() {
                                                 In Phiếu đặt cọc
                                             </Button>
 
-                                            <Button variant="outline" className="bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-blue-700" onClick={(e) => { e.preventDefault(); setIsEditingBooking(true); }}>
+                                            <Button variant="outline" className="bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-blue-700" onClick={(e) => { e.preventDefault(); startEditingBooking(); }}>
                                                 Chỉnh sửa
                                             </Button>
 
@@ -1227,7 +1253,7 @@ export default function CalendarPage() {
                                             <Button variant="outline" className="bg-gray-50 border-red-900/50 text-red-400 hover:bg-red-900/20" onClick={() => handleCancelBooking()}>
                                                 Hủy đơn
                                             </Button>
-                                            <Button variant="outline" className="bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-blue-700" onClick={() => setIsEditingBooking(false)}>Hủy</Button>
+                                            <Button variant="outline" className="bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100 hover:text-blue-700" onClick={cancelEditingBooking}>Hủy</Button>
                                             <Button variant="secondary" className="bg-gray-100 text-gray-900 hover:bg-gray-200" onClick={() => handleSaveBookingEdit()} disabled={isUpdating}>Lưu thay đổi</Button>
                                         </>
                                     )}

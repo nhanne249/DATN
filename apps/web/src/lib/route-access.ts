@@ -18,6 +18,7 @@ export const canAccessPath = (
   // ── Admin-only pages ─────────────────────────────────────────────────
   const ADMIN_ONLY_PATHS = [
     '/dashboard/settings/permission-management',
+    '/dashboard/audit-logs',
     '/dashboard/admin/',
   ];
   if (ADMIN_ONLY_PATHS.some((p) => pathname.startsWith(p))) {

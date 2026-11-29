@@ -32,17 +32,28 @@ const ATTR_TYPES = [
   { value: 'select', label: 'Select (Gợi ý)' },
 ] as const;
 
-/** Derive an attribute key from its label (falls back to a unique key for non-latin labels). */
-function keyFromLabel(label: string): string {
-  return label
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_|_$/g, '') || `attr_${Date.now()}`;
+/**
+ * Attribute key derived from its label, with Vietnamese diacritics stripped ("Hãng" → "hang",
+ * "Đời máy" → "doi_may") and made unique against `taken` ("hang", "hang_2", …).
+ */
+function keyFromLabel(label: string, taken: Iterable<string> = []): string {
+  const base =
+    label
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '') // combining accents
+      .replace(/[đĐ]/g, 'd')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'attr';
+  const used = new Set(taken);
+  let key = base;
+  for (let n = 2; used.has(key); n++) key = `${base}_${n}`;
+  return key;
 }
 
 function createEmptyAttribute(): AssetAttribute {
   return {
-    key: `attr_${Date.now()}`,
+    key: `attr_${Math.random().toString(36).slice(2, 10)}`,
     label: '',
     type: 'text',
     required: false,
@@ -62,6 +73,10 @@ export function SchemaDesigner({
   const [attributes, setAttributes] = useState<AssetAttribute[]>(() =>
     open ? (schema ? [...schema.attributes] : [createEmptyAttribute()]) : [],
   );
+  // Keys already saved on the schema: room assets store their values under them, so they never change
+  const [savedKeys, setSavedKeys] = useState<Set<string>>(
+    () => new Set(open && schema ? schema.attributes.map((a) => a.key) : []),
+  );
 
   // Re-initialise the form when the dialog opens or the edited schema changes
   // (state adjustment during render rather than setState in an effect).
@@ -72,6 +87,7 @@ export function SchemaDesigner({
       setName(schema ? schema.name : '');
       setDescription(schema ? schema.description || '' : '');
       setAttributes(schema ? [...schema.attributes] : [createEmptyAttribute()]);
+      setSavedKeys(new Set(schema ? schema.attributes.map((a) => a.key) : []));
     }
   }
 
@@ -83,16 +99,20 @@ export function SchemaDesigner({
     setAttributes(attributes.filter((_, i) => i !== index));
   };
 
-  const updateAttribute = (
+  const updateAttribute = <K extends keyof AssetAttribute>(
     index: number,
-    field: keyof AssetAttribute,
-    value: any,
+    field: K,
+    value: AssetAttribute[K],
   ) => {
     const updated = [...attributes];
     updated[index] = { ...updated[index], [field]: value };
-    // Auto-generate key from label
-    if (field === 'label') {
-      updated[index].key = keyFromLabel(String(value));
+    // A new attribute's key follows its label; a saved attribute keeps its key when relabelled
+    if (field === 'label' && !savedKeys.has(attributes[index].key)) {
+      const taken = [
+        ...savedKeys,
+        ...attributes.filter((_, i) => i !== index).map((a) => a.key),
+      ];
+      updated[index].key = keyFromLabel(String(value), taken);
     }
     setAttributes(updated);
   };
@@ -210,7 +230,7 @@ export function SchemaDesigner({
                         className="mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm"
                         value={attr.type}
                         onChange={(e) =>
-                          updateAttribute(index, 'type', e.target.value)
+                          updateAttribute(index, 'type', e.target.value as AssetAttribute['type'])
                         }
                       >
                         {ATTR_TYPES.map((t) => (

@@ -59,7 +59,7 @@ export function RoomTypeTable({ propertyId }: { propertyId: string }) {
                                 ))
                             ) : roomTypes.length === 0 ? (
                                 <TableRow className="border-gray-200"><TableCell colSpan={5} className="text-center text-gray-400 py-8">Chưa có dữ liệu</TableCell></TableRow>
-                            ) : roomTypes.map(type => (
+                            ) : (roomTypes as Array<typeof roomTypes[number] & { maxAdults?: number; maxChildren?: number }>).map(type => (
                                 <TableRow key={type.id} className="border-gray-200 hover:bg-gray-100/50 transition-colors">
                                     <TableCell className="font-semibold text-gray-900">{type.name}</TableCell>
                                     <TableCell className="text-gray-500 font-mono text-sm">{type.code}</TableCell>
@@ -69,7 +69,10 @@ export function RoomTypeTable({ propertyId }: { propertyId: string }) {
                                     <TableCell className="text-center">
                                         <div className="flex items-center justify-center gap-1.5 text-gray-600">
                                             <Users className="h-4 w-4 text-gray-400" />
-                                            <span>{type.capacity}</span>
+                                            <span>
+                                                {type.maxAdults ?? 2} người lớn
+                                                {type.maxChildren ? `, ${type.maxChildren} trẻ em` : ''}
+                                            </span>
                                         </div>
                                     </TableCell>
                                     <TableCell className="text-right">

@@ -26,7 +26,9 @@ export const mediaService = {
 
   getFileUrl: (filename: string) => {
     if (!filename) return '';
-    if (filename.startsWith('http')) return filename;
+    // Absolute URLs and root-relative paths (the server returns '/api/uploads/<file>' when no
+    // public API URL is configured) are already complete.
+    if (/^(https?:)?\/\//i.test(filename) || filename.startsWith('/')) return filename;
     const raw = process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
     const base = !raw ? '/api' : raw.endsWith('/api') ? raw : `${raw}/api`;
     return `${base}/uploads/${filename}`;

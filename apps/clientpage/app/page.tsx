@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useCallback } from 'react';
-import { format, addDays } from 'date-fns';
+import { format } from 'date-fns';
 import {
   MapPin, Phone, Mail, Star, ChevronDown, Menu, X, CheckCircle,
   Clock, Wifi, Car, Coffee, Dumbbell, Waves, Utensils, Building2,
@@ -16,6 +16,17 @@ const API_BASE = (() => {
 const SLUG = process.env.NEXT_PUBLIC_HOTEL_SLUG || 'my-hotel';
 
 // The API wraps every payload as { error, message, data }
+/** Today's date in the hotel's timezone (Asia/Ho_Chi_Minh) as 'yyyy-MM-dd', whatever the visitor's timezone. */
+const vnTodayKey = (): string =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+
+/** 'yyyy-MM-dd' + n days, computed on the calendar date (no timezone involved). */
+const addDaysKey = (key: string, days: number): string =>
+  new Date(Date.parse(`${key}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+
+/** 'yyyy-MM-dd' → 'dd/MM/yyyy' without going through a local Date (which can shift the day). */
+const displayKey = (key: string): string => key.split('-').reverse().join('/');
+
 const readData = async <T,>(res: Response): Promise<T> => {
   const body = await res.json();
   return body && typeof body === 'object' && 'error' in body && 'data' in body ? body.data : body;
@@ -28,13 +39,26 @@ interface HotelConfig {
   description?: string;
   primaryColor?: string;
   accentColor?: string;
-  bannerUrl?: string;
+  logoUrl?: string | null;
+  bannerUrl?: string | null;
   phone?: string;
   email?: string;
   address?: string;
-  amenities?: string | string[];
+  amenities?: string | Array<string | { title?: string }>;
   promotions?: string | Promotion[];
-  property?: { name?: string };
+  property?: {
+    name?: string;
+    phone?: string;
+    email?: string;
+    address?: string;
+    checkInTime?: string;
+    checkOutTime?: string;
+  };
+  stats?: {
+    totalRooms?: number;
+    roomTypesCount?: number;
+    amenitiesCount?: number;
+  };
 }
 
 interface RoomType {
@@ -97,8 +121,9 @@ export default function HomePage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Booking form state
-  const [checkIn, setCheckIn] = useState(format(new Date(), 'yyyy-MM-dd'));
-  const [checkOut, setCheckOut] = useState(format(addDays(new Date(), 1), 'yyyy-MM-dd'));
+  const [checkIn, setCheckIn] = useState(vnTodayKey);
+  const [checkOut, setCheckOut] = useState(() => addDaysKey(vnTodayKey(), 1));
+  const [searchError, setSearchError] = useState('');
   const [availability, setAvailability] = useState<RoomType[]>([]);
   const [searching, setSearching] = useState(false);
   const [searched, setSearched] = useState(false);
@@ -136,8 +161,13 @@ export default function HomePage() {
   }, []);
 
   const searchAvailability = async () => {
+    if (checkOut <= checkIn) {
+      setSearchError('Ngày trả phòng phải sau ngày nhận phòng.');
+      return;
+    }
     setSearching(true);
     setSearched(false);
+    setSearchError('');
     try {
       const res = await fetch(
         `${API_BASE}/public/${SLUG}/availability?checkIn=${checkIn}&checkOut=${checkOut}`,
@@ -148,12 +178,32 @@ export default function HomePage() {
         setAvailability(Array.isArray(rooms) ? rooms : []);
         setSearched(true);
         document.getElementById('rooms')?.scrollIntoView({ behavior: 'smooth' });
+      } else {
+        const data = await res.json().catch(() => null);
+        const message = Array.isArray(data?.message) ? data.message.join(', ') : data?.message;
+        setSearchError(message || 'Không thể tìm phòng trống. Vui lòng thử lại.');
       }
     } catch (e) {
       console.error(e);
+      setSearchError('Lỗi kết nối. Vui lòng thử lại.');
     } finally {
       setSearching(false);
     }
+  };
+
+  // Keep the stay at least one night: moving check-in past check-out pushes check-out along
+  const changeCheckIn = (value: string) => {
+    if (!value) return;
+    setCheckIn(value);
+    if (checkOut <= value) setCheckOut(addDaysKey(value, 1));
+  };
+
+  // Typing into a date field emits partial values: accept them, clamp only once the field is left
+  const changeCheckOut = (value: string) => {
+    if (value) setCheckOut(value);
+  };
+  const clampCheckOut = () => {
+    if (checkOut <= checkIn) setCheckOut(addDaysKey(checkIn, 1));
   };
 
   const submitBooking = async () => {
@@ -206,10 +256,7 @@ export default function HomePage() {
     });
   }, [bookingResult]);
 
-  const nights = Math.max(
-    1,
-    Math.ceil((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / 86400000),
-  );
+  const nights = Math.max(1, Math.round((Date.parse(checkOut) - Date.parse(checkIn)) / 86400000));
 
   const primaryColor = config?.primaryColor || '#2563eb';
   const accentColor = config?.accentColor || '#10b981';
@@ -219,27 +266,45 @@ export default function HomePage() {
     config?.description || 'Chào mừng bạn đến với không gian nghỉ dưỡng tuyệt vời của chúng tôi.';
 
   let amenities: string[] = ['Wifi miễn phí', 'Bãi đỗ xe', 'Bữa sáng', 'Gym'];
-  if (config?.amenities) {
+  if (config?.amenities !== undefined) {
     try {
-      amenities =
+      const parsed =
         typeof config.amenities === 'string' ? JSON.parse(config.amenities) : config.amenities;
+      if (Array.isArray(parsed)) {
+        amenities = parsed
+          .map((item) => (typeof item === 'string' ? item.trim() : item?.title?.trim() || ''))
+          .filter(Boolean);
+      }
     } catch {}
   }
 
   let promotions: Promotion[] = [];
   if (config?.promotions) {
     try {
-      promotions =
-        typeof config.promotions === 'string'
-          ? JSON.parse(config.promotions)
-          : config.promotions;
+      const parsed =
+        typeof config.promotions === 'string' ? JSON.parse(config.promotions) : config.promotions;
+      if (Array.isArray(parsed)) {
+        promotions = parsed.filter((p) => p && typeof p.title === 'string' && p.title.trim());
+      }
     } catch {}
   }
+
+  const totalRoomsCount =
+    config?.stats?.totalRooms ??
+    roomTypes.reduce(
+      (sum, rt) => sum + (rt.availableCount ?? rt.rooms?.length ?? 0),
+      0,
+    );
+  const roomTypesCount = config?.stats?.roomTypesCount ?? roomTypes.length;
+  const amenitiesCount = config?.stats?.amenitiesCount ?? amenities.length;
+  const contactPhone = config?.phone || config?.property?.phone || '';
+  const contactEmail = config?.email || config?.property?.email || '';
+  const contactAddress = config?.address || config?.property?.address || '';
 
   const navLinks = [
     { label: 'Trang chủ', href: '#hero' },
     { label: 'Phòng', href: '#rooms' },
-    { label: 'Tiện ích', href: '#amenities' },
+    ...(amenities.length > 0 ? [{ label: 'Tiện ích', href: '#amenities' }] : []),
     ...(promotions.length > 0 ? [{ label: 'Ưu đãi', href: '#promotions' }] : []),
     { label: 'Liên hệ', href: '#contact' },
   ];
@@ -287,12 +352,20 @@ export default function HomePage() {
       <nav className="fixed top-0 w-full z-50 bg-white/80 backdrop-blur-xl border-b border-gray-100/80 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between h-16">
           <a href="#hero" className="flex items-center gap-2 group">
-            <div
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-white text-sm font-bold transition-transform group-hover:scale-105"
-              style={{ background: primaryColor }}
-            >
-              {hotelName.charAt(0)}
-            </div>
+            {config?.logoUrl ? (
+              <img
+                src={config.logoUrl}
+                alt={hotelName}
+                className="w-8 h-8 rounded-lg object-cover border border-gray-100 transition-transform group-hover:scale-105"
+              />
+            ) : (
+              <div
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-white text-sm font-bold transition-transform group-hover:scale-105"
+                style={{ background: primaryColor }}
+              >
+                {hotelName.charAt(0)}
+              </div>
+            )}
             <span className="text-lg font-bold text-gray-900 hidden sm:block">{hotelName}</span>
           </a>
 
@@ -434,8 +507,8 @@ export default function HomePage() {
                 <input
                   type="date"
                   value={checkIn}
-                  onChange={(e) => setCheckIn(e.target.value)}
-                  min={format(new Date(), 'yyyy-MM-dd')}
+                  onChange={(e) => changeCheckIn(e.target.value)}
+                  min={vnTodayKey()}
                   className="w-full border border-gray-200 rounded-xl pl-10 pr-4 py-3 text-gray-800 focus:outline-none focus:ring-2 focus:border-transparent font-medium text-sm transition-shadow"
                   style={{ '--tw-ring-color': primaryColor } as React.CSSProperties}
                 />
@@ -451,8 +524,9 @@ export default function HomePage() {
                 <input
                   type="date"
                   value={checkOut}
-                  onChange={(e) => setCheckOut(e.target.value)}
-                  min={checkIn}
+                  onChange={(e) => changeCheckOut(e.target.value)}
+                  onBlur={clampCheckOut}
+                  min={addDaysKey(checkIn, 1)}
                   className="w-full border border-gray-200 rounded-xl pl-10 pr-4 py-3 text-gray-800 focus:outline-none focus:ring-2 focus:border-transparent font-medium text-sm transition-shadow"
                   style={{ '--tw-ring-color': primaryColor } as React.CSSProperties}
                 />
@@ -479,17 +553,23 @@ export default function HomePage() {
             </button>
           </div>
 
+          {searchError && (
+            <p role="alert" className="mt-4 text-center text-sm font-medium text-red-600">
+              {searchError}
+            </p>
+          )}
+
           {searched && (
             <div className="flex items-center justify-center gap-2 mt-4 text-sm text-gray-500">
               <CalendarDays className="w-4 h-4" />
               <span>
                 Phòng trống từ{' '}
                 <strong className="text-gray-700">
-                  {format(new Date(checkIn), 'dd/MM/yyyy')}
+                  {displayKey(checkIn)}
                 </strong>{' '}
                 đến{' '}
                 <strong className="text-gray-700">
-                  {format(new Date(checkOut), 'dd/MM/yyyy')}
+                  {displayKey(checkOut)}
                 </strong>{' '}
                 <span
                   className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold text-white ml-1"
@@ -681,17 +761,28 @@ export default function HomePage() {
           <div className="grid md:grid-cols-2 gap-12 items-center">
             <div>
               <p className="text-gray-600 text-lg leading-relaxed mb-6">{description}</p>
-              <div className="flex items-center gap-2 text-sm text-gray-500">
-                <Shield className="w-4 h-4" style={{ color: primaryColor }} />
-                <span>Đảm bảo an toàn & bảo mật thông tin khách hàng</span>
+              <div className="flex flex-wrap items-center gap-4 text-sm text-gray-500">
+                <div className="flex items-center gap-2">
+                  <Shield className="w-4 h-4" style={{ color: primaryColor }} />
+                  <span>Đảm bảo an toàn & bảo mật thông tin khách hàng</span>
+                </div>
+                {(config?.property?.checkInTime || config?.property?.checkOutTime) && (
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4" style={{ color: primaryColor }} />
+                    <span>
+                      Nhận phòng {config?.property?.checkInTime || '14:00'} · Trả phòng{' '}
+                      {config?.property?.checkOutTime || '12:00'}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-4">
               {[
-                { label: 'Phòng', value: roomTypes.length > 0 ? `${roomTypes.length * 10}+` : '50+' },
-                { label: 'Năm kinh nghiệm', value: '10+' },
-                { label: 'Khách hàng', value: '10K+' },
+                { label: 'Tổng số phòng', value: String(totalRoomsCount) },
+                { label: 'Hạng phòng', value: String(roomTypesCount) },
+                { label: 'Tiện ích', value: String(amenitiesCount) },
               ].map((stat) => (
                 <div
                   key={stat.label}
@@ -709,36 +800,38 @@ export default function HomePage() {
       </section>
 
       {/* ─── AMENITIES ────────────────────────────────────────────────── */}
-      <section id="amenities" className="py-16 md:py-20 px-4 bg-white scroll-mt-16">
-        <div className="max-w-5xl mx-auto">
-          <div className="text-center mb-12">
-            <h2 className="text-2xl md:text-3xl font-bold text-gray-900">Tiện ích khách sạn</h2>
-            <p className="text-gray-500 mt-2">
-              Trải nghiệm dịch vụ hoàn hảo cho kỳ nghỉ của bạn
-            </p>
-          </div>
+      {amenities.length > 0 && (
+        <section id="amenities" className="py-16 md:py-20 px-4 bg-white scroll-mt-16">
+          <div className="max-w-5xl mx-auto">
+            <div className="text-center mb-12">
+              <h2 className="text-2xl md:text-3xl font-bold text-gray-900">Tiện ích khách sạn</h2>
+              <p className="text-gray-500 mt-2">
+                Trải nghiệm dịch vụ hoàn hảo cho kỳ nghỉ của bạn
+              </p>
+            </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-            {amenities.map((amenity) => {
-              const Icon = AMENITY_ICONS[amenity] || CheckCircle;
-              return (
-                <div
-                  key={amenity}
-                  className="flex flex-col items-center gap-3 p-5 rounded-2xl border border-gray-100 hover:border-gray-200 hover:shadow-lg transition-all group cursor-default"
-                >
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+              {amenities.map((amenity) => {
+                const Icon = AMENITY_ICONS[amenity] || CheckCircle;
+                return (
                   <div
-                    className="w-12 h-12 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform"
-                    style={{ background: `${primaryColor}10` }}
+                    key={amenity}
+                    className="flex flex-col items-center gap-3 p-5 rounded-2xl border border-gray-100 hover:border-gray-200 hover:shadow-lg transition-all group cursor-default"
                   >
-                    <Icon className="w-6 h-6" style={{ color: primaryColor }} />
+                    <div
+                      className="w-12 h-12 rounded-xl flex items-center justify-center group-hover:scale-110 transition-transform"
+                      style={{ background: `${primaryColor}10` }}
+                    >
+                      <Icon className="w-6 h-6" style={{ color: primaryColor }} />
+                    </div>
+                    <span className="text-sm font-semibold text-gray-700 text-center">{amenity}</span>
                   </div>
-                  <span className="text-sm font-semibold text-gray-700 text-center">{amenity}</span>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* ─── PROMOTIONS ───────────────────────────────────────────────── */}
       {promotions.length > 0 && (
@@ -780,7 +873,7 @@ export default function HomePage() {
                       {promo.description}
                     </p>
                   )}
-                  {promo.validUntil && (
+                  {promo.validUntil && !Number.isNaN(Date.parse(promo.validUntil)) && (
                     <div className="flex items-center gap-1.5 text-xs text-gray-400">
                       <Clock className="w-3.5 h-3.5" />
                       <span>Đến hết {format(new Date(promo.validUntil), 'dd/MM/yyyy')}</span>
@@ -802,7 +895,7 @@ export default function HomePage() {
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
-            {config?.phone && (
+            {contactPhone && (
               <div className="bg-gray-800/50 rounded-2xl p-6 border border-gray-700/50 hover:border-gray-600 transition-colors">
                 <div
                   className="w-12 h-12 rounded-xl flex items-center justify-center mx-auto mb-3"
@@ -810,10 +903,10 @@ export default function HomePage() {
                 >
                   <Phone className="w-5 h-5" style={{ color: primaryColor }} />
                 </div>
-                <p className="text-sm text-gray-300">{config.phone}</p>
+                <p className="text-sm text-gray-300">{contactPhone}</p>
               </div>
             )}
-            {config?.email && (
+            {contactEmail && (
               <div className="bg-gray-800/50 rounded-2xl p-6 border border-gray-700/50 hover:border-gray-600 transition-colors">
                 <div
                   className="w-12 h-12 rounded-xl flex items-center justify-center mx-auto mb-3"
@@ -821,10 +914,10 @@ export default function HomePage() {
                 >
                   <Mail className="w-5 h-5" style={{ color: primaryColor }} />
                 </div>
-                <p className="text-sm text-gray-300">{config.email}</p>
+                <p className="text-sm text-gray-300">{contactEmail}</p>
               </div>
             )}
-            {config?.address && (
+            {contactAddress && (
               <div className="bg-gray-800/50 rounded-2xl p-6 border border-gray-700/50 hover:border-gray-600 transition-colors">
                 <div
                   className="w-12 h-12 rounded-xl flex items-center justify-center mx-auto mb-3"
@@ -832,7 +925,7 @@ export default function HomePage() {
                 >
                   <MapPin className="w-5 h-5" style={{ color: primaryColor }} />
                 </div>
-                <p className="text-sm text-gray-300">{config.address}</p>
+                <p className="text-sm text-gray-300">{contactAddress}</p>
               </div>
             )}
           </div>
@@ -888,13 +981,13 @@ export default function HomePage() {
                 <div className="flex justify-between text-sm">
                   <span className="text-gray-500">Nhận phòng</span>
                   <span className="font-medium text-gray-700">
-                    {format(new Date(checkIn), 'dd/MM/yyyy')}
+                    {displayKey(checkIn)}
                   </span>
                 </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-gray-500">Trả phòng</span>
                   <span className="font-medium text-gray-700">
-                    {format(new Date(checkOut), 'dd/MM/yyyy')} ({nights} đêm)
+                    {displayKey(checkOut)} ({nights} đêm)
                   </span>
                 </div>
                 <div className="border-t border-gray-200 pt-2 mt-2 flex justify-between">

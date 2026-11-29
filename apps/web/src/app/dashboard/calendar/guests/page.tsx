@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent } from '@/components/ui/card';
 import { format, subDays, addDays, startOfDay } from 'date-fns';
@@ -81,24 +81,97 @@ export default function GuestsPage() {
         return false;
     };
 
-    const getBookingForRoomDate = (roomId: string, date: Date) => {
-        // Find booking that has this room and covers the date
-        return bookings.find(b => {
-            const hasRoom = b.bookingRooms?.some((br: any) => br.roomId === roomId);
-            if (!hasRoom) return false;
-            return isBookingInDate(b, date);
-        });
-    };
+    /** Every booking of the room on that day — on a turnover day the leaving guest comes first. */
+    const getBookingsForRoomDate = (roomId: string, date: Date) =>
+        bookings
+            .filter((b) => b.bookingRooms?.some((br: any) => br.roomId === roomId) && isBookingInDate(b, date))
+            .sort((a, b) => new Date(a.checkIn).getTime() - new Date(b.checkIn).getTime());
 
-    const StatusBadge = ({ booking, date }: { booking: any, date: Date }) => {
-        if (!booking) return <div className="text-gray-400 text-sm italic">- Trống -</div>;
-
+    const getStayStatus = (booking: any, date: Date) => {
         const cIn = startOfDay(new Date(booking.checkIn));
         const cOut = startOfDay(new Date(booking.checkOut));
         const target = startOfDay(date);
 
         const isCheckInDay = target.getTime() === cIn.getTime();
         const isCheckOutDay = target.getTime() === cOut.getTime();
+        const label = isCheckOutDay
+            ? 'Khách trả phòng'
+            : isCheckInDay
+                ? 'Khách đến'
+                : 'Đang lưu trú';
+
+        return { isCheckInDay, isCheckOutDay, label };
+    };
+
+    const sortedRooms = useMemo(
+        () =>
+            [...rooms].sort((a, b) => {
+                const nameA = a.roomNumber || a.name || '';
+                const nameB = b.roomNumber || b.name || '';
+                const order = nameA.localeCompare(nameB, undefined, { numeric: true });
+                return sortOrder === 'asc' ? order : -order;
+            }),
+        [rooms, sortOrder],
+    );
+
+    const handleExportCsv = () => {
+        const formatBookingsCell = (roomId: string, date: Date) => {
+            const list = getBookingsForRoomDate(roomId, date);
+            if (list.length === 0) return 'Trống';
+            return list
+                .map((booking) => {
+                    const guestName = booking.guest?.name || 'Khách lẻ';
+                    const { label } = getStayStatus(booking, date);
+                    const code = booking.code || booking.bookingCode;
+                    return code ? `${guestName} (${label} - ${code})` : `${guestName} (${label})`;
+                })
+                .join('; ');
+        };
+
+        const escapeCsv = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+
+        const headers = [
+            'Phòng',
+            'Loại phòng',
+            `Hôm qua (${format(yesterday, 'dd/MM/yyyy')})`,
+            `Hôm nay (${format(today, 'dd/MM/yyyy')})`,
+            `Ngày chọn (${format(selectedDate, 'dd/MM/yyyy')})`,
+        ];
+
+        const rows = sortedRooms.map((room) => [
+            room.roomNumber || room.name || '',
+            room.roomType?.name || '---',
+            formatBookingsCell(room.id, yesterday),
+            formatBookingsCell(room.id, today),
+            formatBookingsCell(room.id, selectedDate),
+        ]);
+
+        const csvContent =
+            '\uFEFF' + [headers, ...rows].map((row) => row.map(escapeCsv).join(',')).join('\r\n');
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `khach-luu-tru-${format(today, 'yyyy-MM-dd')}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+    };
+
+    const DayBookings = ({ bookings: list, date }: { bookings: Array<{ id: string }>, date: Date }) =>
+        list.length === 0 ? (
+            <StatusBadge booking={undefined} date={date} />
+        ) : (
+            <div className="flex flex-col gap-1">
+                {list.map((booking) => <StatusBadge key={booking.id} booking={booking} date={date} />)}
+            </div>
+        );
+
+    const StatusBadge = ({ booking, date }: { booking: any, date: Date }) => {
+        if (!booking) return <div className="text-gray-400 text-sm italic">- Trống -</div>;
+
+        const { isCheckInDay, isCheckOutDay, label } = getStayStatus(booking, date);
         const guestName = booking.guest?.name || 'Khách lẻ';
 
         return (
@@ -109,9 +182,7 @@ export default function GuestsPage() {
                         "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
             )}>
                 <span className="font-semibold text-gray-900 truncate" title={guestName}>{guestName}</span>
-                <span className="opacity-80">
-                    {isCheckOutDay ? 'Khách trả phòng' : isCheckInDay ? 'Khách đến' : 'Đang lưu trú'}
-                </span>
+                <span className="opacity-80">{label}</span>
                 <span className="opacity-60 hidden sm:inline-block truncate">{booking.code}</span>
             </div>
         );
@@ -145,7 +216,12 @@ export default function GuestsPage() {
                         </SelectContent>
                     </Select>
 
-                    <Button variant="outline" className="border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-600">
+                    <Button
+                        variant="outline"
+                        className="border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-600"
+                        onClick={handleExportCsv}
+                        disabled={loading || sortedRooms.length === 0}
+                    >
                         <Download className="w-4 h-4 mr-2" />
                         Xuất Excel
                     </Button>
@@ -223,16 +299,10 @@ export default function GuestsPage() {
                                         </td>
                                     </tr>
                                 ) : (
-                                    [...rooms]
-                                        .sort((a, b) => {
-                                            const nameA = a.name || a.roomNumber || '';
-                                            const nameB = b.name || b.roomNumber || '';
-                                            return sortOrder === 'asc' ? nameA.localeCompare(nameB) : nameB.localeCompare(nameA);
-                                        })
-                                        .map((room) => {
-                                            const bYest = getBookingForRoomDate(room.id, yesterday);
-                                            const bTod = getBookingForRoomDate(room.id, today);
-                                            const bSel = getBookingForRoomDate(room.id, selectedDate);
+                                    sortedRooms.map((room) => {
+                                            const bYest = getBookingsForRoomDate(room.id, yesterday);
+                                            const bTod = getBookingsForRoomDate(room.id, today);
+                                            const bSel = getBookingsForRoomDate(room.id, selectedDate);
 
                                             return (
                                                 <tr key={room.id} className="border-b border-gray-200/50 hover:bg-gray-50/30 transition-colors">
@@ -242,19 +312,19 @@ export default function GuestsPage() {
                                                                 <BookUser size={18} />
                                                             </div>
                                                             <div>
-                                                                <div className="font-semibold text-gray-900">{room.name}</div>
+                                                                <div className="font-semibold text-gray-900">{room.roomNumber || room.name}</div>
                                                                 <div className="text-xs text-gray-400">{room.roomType?.name || '---'}</div>
                                                             </div>
                                                         </div>
                                                     </td>
                                                     <td className="p-4 align-top border-r border-gray-200/50">
-                                                        <StatusBadge booking={bYest} date={yesterday} />
+                                                        <DayBookings bookings={bYest} date={yesterday} />
                                                     </td>
                                                     <td className="p-4 align-top border-r border-gray-200/50 bg-emerald-950/5">
-                                                        <StatusBadge booking={bTod} date={today} />
+                                                        <DayBookings bookings={bTod} date={today} />
                                                     </td>
                                                     <td className="p-4 align-top bg-blue-950/5">
-                                                        <StatusBadge booking={bSel} date={selectedDate} />
+                                                        <DayBookings bookings={bSel} date={selectedDate} />
                                                     </td>
                                                 </tr>
                                             );

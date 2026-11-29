@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType, PartialType } from '@nestjs/swagger';
 import { IsString, IsBoolean, IsOptional, IsUUID, IsObject, IsArray } from 'class-validator';
 
 export class CreateEmailTemplateDto {
@@ -23,6 +23,10 @@ export class CreateEmailTemplateDto {
   @IsUUID()
   propertyId: string;
 }
+
+export class UpdateEmailTemplateDto extends PartialType(
+  OmitType(CreateEmailTemplateDto, ['propertyId'] as const),
+) {}
 
 export class CreateAutomationFlowDto {
   @ApiProperty()
@@ -52,3 +56,7 @@ export class CreateAutomationFlowDto {
   @IsUUID()
   propertyId: string;
 }
+
+export class UpdateAutomationFlowDto extends PartialType(
+  OmitType(CreateAutomationFlowDto, ['propertyId'] as const),
+) {}

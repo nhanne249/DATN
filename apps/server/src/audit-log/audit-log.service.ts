@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AuditLog } from './entities/audit-log.entity';
+import { parseRangeEnd, parseRangeStart } from '../common/utils/date.util';
 
 @Injectable()
 export class AuditLogService {
@@ -36,10 +37,16 @@ export class AuditLogService {
     [key: string]: any;
   }) {
     const { userId, action, ipAddress, details, userName, ...rest } = params;
-    return this.logAction(userId, action, ipAddress, {
-      ...details,
-      ...rest,
-    }, userName);
+    return this.logAction(
+      userId,
+      action,
+      ipAddress,
+      {
+        ...details,
+        ...rest,
+      },
+      userName,
+    );
   }
 
   /** The UPLOAD_FILE entry written when a media file was stored (used for delete ownership). */
@@ -60,7 +67,14 @@ export class AuditLogService {
     startDate?: string;
     endDate?: string;
   }) {
-    const { limit = 50, offset = 0, userId, action, startDate, endDate } = query;
+    const {
+      limit = 50,
+      offset = 0,
+      userId,
+      action,
+      startDate,
+      endDate,
+    } = query;
     const qb = this.auditLogRepo.createQueryBuilder('log');
 
     if (userId) {
@@ -71,15 +85,13 @@ export class AuditLogService {
       qb.andWhere('log.action ILIKE :action', { action: `%${action}%` });
     }
 
-    if (startDate) {
-      qb.andWhere('log.createdAt >= :startDate', { startDate: new Date(startDate) });
-    }
+    // 'yyyy-MM-dd' filters are whole Vietnam calendar days (the process runs in UTC);
+    // unparsable values are ignored instead of failing the query.
+    const from = parseRangeStart(startDate);
+    if (from) qb.andWhere('log.createdAt >= :startDate', { startDate: from });
 
-    if (endDate) {
-      const end = new Date(endDate);
-      end.setHours(23, 59, 59, 999);
-      qb.andWhere('log.createdAt <= :endDate', { endDate: end });
-    }
+    const to = parseRangeEnd(endDate);
+    if (to) qb.andWhere('log.createdAt <= :endDate', { endDate: to });
 
     qb.orderBy('log.createdAt', 'DESC');
     qb.take(limit);

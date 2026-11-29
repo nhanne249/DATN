@@ -2,7 +2,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams, useRouter } from 'next/navigation';
-import { differenceInCalendarDays } from 'date-fns';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -19,8 +18,10 @@ import {
 import { toast } from 'sonner';
 import axiosInstance from '@/lib/axios';
 import { ServiceUsageModal } from '@/features/bookings/components/ServiceUsageModal';
+import { UnassignedRooms } from '@/features/bookings/components/UnassignedRooms';
 import { useAuthStore } from '@/store/use-auth-store';
 import { useBooking, useBookingMutation, invalidateBookingQueries } from '@/features/bookings/hooks/use-bookings';
+import { buildCheckoutRequest, countNights } from '@/features/bookings/stay';
 import { PAYMENT_METHOD_OPTIONS, PaymentMethod, getBookingBill } from '@/features/bookings/services/booking.service';
 import { toNumber, formatMoney } from '@/lib/format';
 
@@ -73,12 +74,7 @@ export default function BookingDetailPage() {
 
     const handleCheckOut = async () => {
         try {
-            // The server re-prices the stay by the actual number of nights.
-            await updateBooking({
-                id: booking.id,
-                data: { status: 'CHECKED_OUT', checkOut: new Date().toISOString() },
-                successMessage: 'Khách đã trả phòng!',
-            });
+            await updateBooking({ id: booking.id, ...buildCheckoutRequest(booking) });
         } catch { /* toast shown by the mutation */ }
     };
 
@@ -155,7 +151,7 @@ export default function BookingDetailPage() {
     const { guest, bookingRooms, payments, serviceUsages } = booking;
     const statusInfo = getStatusColor(booking.status);
     const paymentInfo = getPaymentStr(booking.paymentStatus);
-    const nights = Math.max(1, differenceInCalendarDays(new Date(booking.checkOut), new Date(booking.checkIn)));
+    const nights = countNights(booking.checkIn, booking.checkOut);
     // Server totalAmount already includes services and minibar / laundry / rental charges.
     const bill = getBookingBill(booking);
     const totalAmount = bill.totalAmount;
@@ -169,7 +165,8 @@ export default function BookingDetailPage() {
     const canCheckIn = booking.status === 'CONFIRMED';
     const canCheckOut = booking.status === 'CHECKED_IN';
     const canPay = !['CANCELLED', 'NO_SHOW'].includes(booking.status) && remaining > 0;
-    const canCancel = !['CANCELLED', 'CHECKED_OUT', 'NO_SHOW'].includes(booking.status);
+    // The server only cancels PENDING / CONFIRMED bookings
+    const canCancel = ['PENDING', 'CONFIRMED'].includes(booking.status);
     const canAddService = ['CONFIRMED', 'CHECKED_IN'].includes(booking.status);
 
     return (
@@ -278,6 +275,22 @@ export default function BookingDetailPage() {
                                         </div>
                                     </div>
                                 )) : <p className="text-gray-400 italic text-sm">Chưa có thông tin phòng</p>}
+                                {!['CHECKED_OUT', 'CANCELLED', 'NO_SHOW'].includes(booking.status) && (
+                                    <UnassignedRooms
+                                        propertyId={activePropertyId || ''}
+                                        unassignedRooms={booking.unassignedRooms ?? []}
+                                        assignedRoomIds={(bookingRooms ?? []).map((br: any) => br.roomId)}
+                                        nights={nights}
+                                        disabled={isUpdating}
+                                        onAssign={(roomId) =>
+                                            updateBooking({
+                                                id: booking.id,
+                                                data: { roomId, addRoom: true },
+                                                successMessage: 'Đã xếp phòng cho đơn',
+                                            })
+                                        }
+                                    />
+                                )}
                             </div>
                         </CardContent>
                     </Card>

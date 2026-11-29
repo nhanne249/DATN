@@ -4,7 +4,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource } from 'typeorm';
+import { Repository, DataSource, FindOptionsWhere } from 'typeorm';
 import { InventoryItem } from './entities/inventory-item.entity';
 import {
   InventoryTransaction,
@@ -21,6 +21,17 @@ const roundStock = (value: number) => Math.round(value * 1000) / 1000;
 
 const scoped = (id: string, propertyId?: string) =>
   propertyId ? { id, propertyId } : { id };
+
+/** Item columns PATCH may change — never the stock (only movements change it) or the property. */
+const UPDATABLE_ITEM_FIELDS = [
+  'name',
+  'description',
+  'unit',
+  'category',
+  'minStock',
+  'unitCost',
+  'isActive',
+] as const satisfies ReadonlyArray<keyof UpdateInventoryItemDto>;
 
 @Injectable()
 export class InventoryService {
@@ -68,8 +79,17 @@ export class InventoryService {
   ): Promise<InventoryItem> {
     const item = await this.itemRepo.findOne({ where: scoped(id, propertyId) });
     if (!item) throw new NotFoundException('Inventory item not found');
-    Object.assign(item, dto);
-    return this.itemRepo.save(item);
+    // UPDATE only the edited columns: save() would write back the whole row as loaded, undoing a
+    // stock movement committed in the meantime.
+    const changes: Partial<InventoryItem> = {};
+    for (const key of UPDATABLE_ITEM_FIELDS) {
+      if (dto[key] !== undefined) Object.assign(changes, { [key]: dto[key] });
+    }
+    if (Object.keys(changes).length > 0)
+      await this.itemRepo.update(item.id, changes);
+    const updated = await this.itemRepo.findOne({ where: { id: item.id } });
+    if (!updated) throw new NotFoundException('Inventory item not found');
+    return updated;
   }
 
   async deleteItem(id: string, propertyId?: string): Promise<void> {
@@ -83,7 +103,7 @@ export class InventoryService {
     propertyId: string,
     itemId?: string,
   ): Promise<InventoryTransaction[]> {
-    const where: any = { propertyId };
+    const where: FindOptionsWhere<InventoryTransaction> = { propertyId };
     if (itemId) where.itemId = itemId;
     return this.txRepo.find({
       where,
@@ -124,7 +144,10 @@ export class InventoryService {
 
       await manager.update(InventoryItem, item.id, {
         currentStock: stockAfter,
-        ...(dto.unitCost ? { unitCost: dto.unitCost } : {}),
+        // 0 is a real cost (free / donated stock), only "not given" keeps the old one
+        ...(dto.unitCost !== undefined && dto.unitCost !== null
+          ? { unitCost: dto.unitCost }
+          : {}),
       });
 
       const tx = manager.create(InventoryTransaction, {

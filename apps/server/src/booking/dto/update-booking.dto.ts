@@ -1,5 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsBoolean,
   IsDateString,
   IsEnum,
   IsInt,
@@ -50,6 +51,14 @@ export class UpdateBookingDto {
   @IsOptional()
   @IsUUID()
   bookingRoomId?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'With roomId: add the room to the booking instead of replacing one (fills an unassigned room first)',
+  })
+  @IsOptional()
+  @IsBoolean()
+  addRoom?: boolean;
 
   @ApiPropertyOptional()
   @IsOptional()

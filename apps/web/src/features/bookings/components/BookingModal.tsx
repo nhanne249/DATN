@@ -34,6 +34,7 @@ import { toNumber, formatMoney } from '@/lib/format';
 import { getErrorMessage } from '@/lib/errors';
 import { toast } from 'sonner';
 import { useAuthStore } from '@/store/use-auth-store';
+import { countNights } from '../stay';
 
 export interface BookingModalInitialData {
   roomId?: string;
@@ -149,13 +150,11 @@ export function BookingModal({ isOpen, onClose, onSuccess, initialData }: Bookin
     return { list: limited, total: matches.length };
   }, [guests, guestSearch, form.guestId]);
 
-  const nights = useMemo(() => {
-    if (!form.checkIn || !form.checkOut) return 1;
-    const diff = Math.ceil(
-      (new Date(form.checkOut).getTime() - new Date(form.checkIn).getTime()) / 86400000,
-    );
-    return Math.max(1, diff);
-  }, [form.checkIn, form.checkOut]);
+  // Same rule as the server's bill: Vietnam calendar days, not 24h blocks
+  const nights = useMemo(
+    () => (form.checkIn && form.checkOut ? countNights(form.checkIn, form.checkOut) : 1),
+    [form.checkIn, form.checkOut],
+  );
 
   const totalAmount = nights * roomPrice;
 

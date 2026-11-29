@@ -335,18 +335,35 @@ export function assertBookingAcceptsCharges(
  * booking still waiting for a room) keeps the room amount it was agreed at, i.e. the stored
  * total minus services and extras — so call this BEFORE changing services / extras.
  */
+/** Σ nightly price of the rooms sold but not placed yet. */
+export function unassignedNightly(
+  booking: Partial<Pick<Booking, 'unassignedRooms'>>,
+): number {
+  return (booking.unassignedRooms ?? []).reduce(
+    (sum, room) => sum + Number(room.nightly || 0),
+    0,
+  );
+}
+
+/**
+ * Room charge of the stay: nights × (Σ assigned rooms' nightly price + Σ unassigned rooms' nightly
+ * price). A legacy room-less booking without unassigned entries keeps its agreed amount
+ * (totalAmount net of services and extras).
+ */
 export async function computeRoomCharge(
   manager: EntityManager,
-  booking: Pick<Booking, 'id' | 'checkIn' | 'checkOut' | 'totalAmount'>,
+  booking: Pick<Booking, 'id' | 'checkIn' | 'checkOut' | 'totalAmount'> &
+    Partial<Pick<Booking, 'unassignedRooms'>>,
 ): Promise<number> {
   const rooms = await manager.find(BookingRoom, {
     where: { bookingId: booking.id },
     select: ['id', 'priceAtBooking'],
   });
-  if (rooms.length > 0) {
+  const pending = unassignedNightly(booking);
+  if (rooms.length > 0 || pending > 0) {
     const nightly = rooms.reduce(
       (sum, room) => sum + Number(room.priceAtBooking || 0),
-      0,
+      pending,
     );
     return round2(countNights(booking.checkIn, booking.checkOut) * nightly);
   }

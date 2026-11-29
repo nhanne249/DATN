@@ -1,6 +1,13 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Between, In, LessThanOrEqual, MoreThan, Not } from 'typeorm';
+import {
+  Repository,
+  Between,
+  In,
+  LessThanOrEqual,
+  MoreThan,
+  Not,
+} from 'typeorm';
 import { Booking, BookingStatus } from '../booking/entities/booking.entity';
 import { Room } from '../room/entities/room.entity';
 import { FinanceService } from '../finance/finance.service';
@@ -15,6 +22,7 @@ import {
   dayLabel,
   isOccupying,
   percent,
+  roomlessRoomCharges,
   sumByVnDay,
   sumValues,
   toAmount,
@@ -40,7 +48,9 @@ export class DashboardService {
   async getSummary(propertyId: string, startDate?: Date, endDate?: Date) {
     // Whole Vietnam days: [00:00 of the start day, 23:59:59.999 of the end day]
     const end = endOfVnDay(endDate ?? new Date());
-    const start = startOfVnDay(startDate ?? new Date(end.getTime() - 30 * DAY_MS));
+    const start = startOfVnDay(
+      startDate ?? new Date(end.getTime() - 30 * DAY_MS),
+    );
     if (start > end) {
       throw new BadRequestException('startDate must not be after endDate');
     }
@@ -73,13 +83,20 @@ export class DashboardService {
     ]);
 
     const days = vnDayKeys(start, end);
-    const { roomNightsByDay, revenueByDay } = buildStayStats(stays, days);
+    // RevPAR is a room metric: room charges only (no services / minibar / laundry / rentals)
+    const { roomNightsByDay, roomRevenueByDay } = buildStayStats(
+      stays,
+      days,
+      await roomlessRoomCharges(this.bookingRepo.manager, stays),
+    );
     const occupiedRoomNights = sumValues(roomNightsByDay);
     const totalRoomNights = totalRooms * days.length;
-    const occupancyRate = Math.round(percent(occupiedRoomNights, totalRoomNights));
+    const occupancyRate = Math.round(
+      percent(occupiedRoomNights, totalRoomNights),
+    );
     const revPar =
       totalRoomNights > 0
-        ? Math.round(sumValues(revenueByDay) / totalRoomNights)
+        ? Math.round(sumValues(roomRevenueByDay) / totalRoomNights)
         : 0;
 
     const activeBookings = bookings.filter(isOccupying);
@@ -110,10 +127,13 @@ export class DashboardService {
     // 5. Room Status Tabs & Table Data
     const tableData = bookings.map((b) => {
       const nights = countNights(b.checkIn, b.checkOut);
+      const roomNumbers = (b.rooms ?? [])
+        .map((br) => br.room?.roomNumber)
+        .filter((num): num is string => Boolean(num));
       return {
         id: b.id,
         code: b.bookingCode,
-        rooms: (b as any).rooms?.[0]?.room?.roomNumber || 'N/A',
+        rooms: roomNumbers.length ? roomNumbers.join(', ') : null,
         guestName: b.guest?.name || 'Anonymous',
         source: b.source || 'Direct',
         nights,

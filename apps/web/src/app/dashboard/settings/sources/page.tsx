@@ -12,6 +12,12 @@ import axiosInstance from '@/lib/axios';
 import { toast } from 'sonner';
 import { Pencil, Trash2 } from 'lucide-react';
 
+const SOURCE_TYPE_LABELS: Record<string, string> = {
+    ota: 'OTA',
+    agent: 'Đại lý',
+    direct: 'Trực tiếp',
+};
+
 export default function SourcesPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || '';
@@ -54,7 +60,7 @@ export default function SourcesPage() {
                             <div key={s.id} className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-100/50 px-4 py-3">
                                 <div className="flex items-center gap-3">
                                     <span className="text-sm text-gray-700">{s.name}</span>
-                                    <Badge variant="outline" className="border-gray-300 text-gray-500 text-xs">{s.type === 'ota' ? 'OTA' : 'Trực tiếp'}</Badge>
+                                    <Badge variant="outline" className="border-gray-300 text-gray-500 text-xs">{SOURCE_TYPE_LABELS[s.type] || s.type}</Badge>
                                 </div>
                                 <div className="flex items-center gap-1">
                                     <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => { setForm({ name: s.name, type: s.type }); setEditingId(s.id); setDialog('edit'); }}><Pencil className="h-4 w-4" /></Button>

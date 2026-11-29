@@ -213,8 +213,8 @@ export default function InvoicesPage() {
                                 <tbody>
                                     {(selectedInvoice?.payments?.length ?? 0) > 0 ? selectedInvoice.payments?.map((payment: any) => (
                                         <tr key={payment.id} className="border-b border-zinc-100">
-                                            <td className="py-3 px-3 text-gray-300">{format(new Date(payment.createdAt), 'dd/MM/yyyy HH:mm')}</td>
-                                            <td className="py-3 px-3 text-gray-300 uppercase font-medium">{payment.method}</td>
+                                            <td className="py-3 px-3 text-gray-500">{format(new Date(payment.createdAt), 'dd/MM/yyyy HH:mm')}</td>
+                                            <td className="py-3 px-3 text-gray-500 uppercase font-medium">{payment.method}</td>
                                             <td className="py-3 px-3 text-right font-semibold text-emerald-600">{formatMoney(payment.amount)}</td>
                                         </tr>
                                     )) : (
@@ -225,8 +225,8 @@ export default function InvoicesPage() {
                                     {/* Display manual advance payment if passed as paidAmount without tracking in Payments table */}
                                     {toNumber(selectedInvoice.paidAmount) > 0 && (!selectedInvoice.payments || selectedInvoice.payments.length === 0) && (
                                         <tr className="border-b border-zinc-100">
-                                            <td className="py-3 px-3 text-gray-300">{format(new Date(selectedInvoice.createdAt), 'dd/MM/yyyy HH:mm')}</td>
-                                            <td className="py-3 px-3 text-gray-300 font-medium">Khách trả trước / Cọc</td>
+                                            <td className="py-3 px-3 text-gray-500">{format(new Date(selectedInvoice.createdAt), 'dd/MM/yyyy HH:mm')}</td>
+                                            <td className="py-3 px-3 text-gray-500 font-medium">Khách trả trước / Cọc</td>
                                             <td className="py-3 px-3 text-right font-semibold text-emerald-600">{formatMoney(selectedInvoice.paidAmount)}</td>
                                         </tr>
                                     )}

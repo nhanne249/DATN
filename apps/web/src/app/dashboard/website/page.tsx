@@ -5,8 +5,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useWebsite, useWebsiteMutation } from '@/features/website/hooks/use-website';
+import { UpdateWebsiteConfigDto } from '@/features/website/types';
+import { ImageUpload } from '@/features/media/components/ImageUpload';
+import { mediaService } from '@/features/media/services/media.service';
 import { useAuthStore } from '@/store/use-auth-store';
-import { toast } from 'sonner';
 
 
 const defaultConfig = {
@@ -31,40 +33,90 @@ const defaultConfig = {
     metaDescription: '',
 };
 
+type WebsiteFormState = typeof defaultConfig;
+
+function toUpdatePayload(cfg: WebsiteFormState): UpdateWebsiteConfigDto {
+    return {
+        slug: cfg.slug,
+        isPublished: cfg.isPublished,
+        hotelName: cfg.hotelName,
+        tagline: cfg.tagline,
+        description: cfg.description,
+        address: cfg.address,
+        phone: cfg.phone,
+        email: cfg.email,
+        logoUrl: cfg.logoUrl,
+        bannerUrl: cfg.bannerUrl,
+        primaryColor: cfg.primaryColor,
+        accentColor: cfg.accentColor,
+        amenities: cfg.amenities,
+        promotions: cfg.promotions,
+        googleMapsUrl: cfg.googleMapsUrl,
+        facebookUrl: cfg.facebookUrl,
+        instagramUrl: cfg.instagramUrl,
+        metaTitle: cfg.metaTitle,
+        metaDescription: cfg.metaDescription,
+    };
+}
+
 export default function WebsitePage() {
     const { activePropertyId: PROPERTY_ID } = useAuthStore();
     const { data, isLoading } = useWebsite(PROPERTY_ID || '');
     const { updateConfig, isUpdating } = useWebsiteMutation(PROPERTY_ID || '');
     
-    const [config, setConfig] = useState<any>(defaultConfig);
+    const [config, setConfig] = useState<WebsiteFormState>(defaultConfig);
     const [newAmenity, setNewAmenity] = useState('');
     const [newPromo, setNewPromo] = useState({ title: '', description: '', discount: '', validUntil: '' });
 
     useEffect(() => {
         if (data) {
             setConfig({
-                ...defaultConfig,
-                ...data,
+                slug: data.slug ?? defaultConfig.slug,
+                isPublished: Boolean(data.isPublished),
+                hotelName: data.hotelName ?? '',
+                tagline: data.tagline ?? '',
+                description: data.description ?? '',
+                address: data.address ?? '',
+                phone: data.phone ?? '',
+                email: data.email ?? '',
+                logoUrl: data.logoUrl ?? '',
+                bannerUrl: data.bannerUrl ?? '',
+                primaryColor: data.primaryColor || defaultConfig.primaryColor,
+                accentColor: data.accentColor || defaultConfig.accentColor,
                 amenities: Array.isArray(data.amenities) ? data.amenities : defaultConfig.amenities,
-                promotions: Array.isArray(data.promotions) ? data.promotions : defaultConfig.promotions
+                promotions: Array.isArray(data.promotions)
+                    ? data.promotions.map((p) => ({
+                        title: p.title ?? '',
+                        description: p.description ?? '',
+                        discount: p.discount !== undefined && p.discount !== null ? String(p.discount) : '',
+                        validUntil: p.validUntil ?? '',
+                    }))
+                    : defaultConfig.promotions,
+                googleMapsUrl: data.googleMapsUrl ?? '',
+                facebookUrl: data.facebookUrl ?? '',
+                instagramUrl: data.instagramUrl ?? '',
+                metaTitle: data.metaTitle ?? '',
+                metaDescription: data.metaDescription ?? '',
             });
         }
     }, [data]);
 
     const save = async () => {
         try {
-            await updateConfig(config);
+            await updateConfig(toUpdatePayload(config));
         } catch (error) {
             console.error(error);
         }
     };
 
     const togglePublish = async () => {
+        const previous = config;
         const updated = { ...config, isPublished: !config.isPublished };
         setConfig(updated);
         try {
-            await updateConfig(updated);
+            await updateConfig(toUpdatePayload(updated));
         } catch (error) {
+            setConfig(previous);
             console.error(error);
         }
     };
@@ -99,7 +151,7 @@ export default function WebsitePage() {
                         </a>
                     ) : (
                         <Button variant="outline" disabled className="bg-gray-50 border-gray-300 text-gray-400 gap-2">
-                            <ExternalLink className="w-4 h-4" /> Thiáº¿u NEXT_PUBLIC_CLIENTPAGE_URL
+                            <ExternalLink className="w-4 h-4" /> Thiếu NEXT_PUBLIC_CLIENTPAGE_URL
                         </Button>
                     )}
                     <Button
@@ -236,14 +288,33 @@ export default function WebsitePage() {
                         </Card>
                         <Card className="bg-white border-gray-200">
                             <CardHeader><CardTitle className="text-gray-900 text-base">Hình ảnh</CardTitle></CardHeader>
-                            <CardContent className="space-y-4">
-                                <Field label="URL Logo" value={config.logoUrl} onChange={v => setConfig({ ...config, logoUrl: v })} hint="Nhập URL hình ảnh logo" />
-                                <Field label="URL Banner / Ảnh bìa" value={config.bannerUrl} onChange={v => setConfig({ ...config, bannerUrl: v })} hint="Ảnh nền trang hero (~1920x1080px)" />
-                                {config.bannerUrl && (
-                                    <div className="rounded-xl overflow-hidden h-32">
-                                        <img src={config.bannerUrl} alt="Banner preview" className="w-full h-full object-cover" onError={e => (e.currentTarget.style.display = 'none')} />
-                                    </div>
-                                )}
+                            <CardContent className="space-y-6">
+                                <div className="space-y-2">
+                                    <Field label="URL Logo" value={config.logoUrl} onChange={v => setConfig({ ...config, logoUrl: v })} hint="Nhập URL hình ảnh logo hoặc tải ảnh lên bên dưới" />
+                                    <ImageUpload
+                                        value={config.logoUrl ? [config.logoUrl] : []}
+                                        onChange={urls => setConfig({ ...config, logoUrl: urls[urls.length - 1] || '' })}
+                                        onRemove={() => setConfig({ ...config, logoUrl: '' })}
+                                    />
+                                    {config.logoUrl && (
+                                        <div className="rounded-xl overflow-hidden h-20 w-20 border border-gray-200 bg-gray-50 p-1">
+                                            <img key={config.logoUrl} src={mediaService.getFileUrl(config.logoUrl)} alt="Logo preview" className="w-full h-full object-contain" onError={e => (e.currentTarget.style.display = 'none')} />
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="space-y-2">
+                                    <Field label="URL Banner / Ảnh bìa" value={config.bannerUrl} onChange={v => setConfig({ ...config, bannerUrl: v })} hint="Ảnh nền trang hero (~1920x1080px) — nhập URL hoặc tải ảnh lên" />
+                                    <ImageUpload
+                                        value={config.bannerUrl ? [config.bannerUrl] : []}
+                                        onChange={urls => setConfig({ ...config, bannerUrl: urls[urls.length - 1] || '' })}
+                                        onRemove={() => setConfig({ ...config, bannerUrl: '' })}
+                                    />
+                                    {config.bannerUrl && (
+                                        <div className="rounded-xl overflow-hidden h-32 border border-gray-200">
+                                            <img key={config.bannerUrl} src={mediaService.getFileUrl(config.bannerUrl)} alt="Banner preview" className="w-full h-full object-cover" onError={e => (e.currentTarget.style.display = 'none')} />
+                                        </div>
+                                    )}
+                                </div>
                             </CardContent>
                         </Card>
                     </div>

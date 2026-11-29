@@ -10,9 +10,11 @@ import { Download, Calendar as CalendarIcon, Gauge, MoveUpRight, ArrowUpRight, A
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { useAuthStore } from '@/store/use-auth-store';
 import { usePerformanceReport } from '@/features/bookings/hooks/use-reports';
+import { downloadCsvReport } from '@/features/bookings/services/report.service';
 import { Skeleton } from '@/components/ui/skeleton';
 import { subDays, startOfMonth, endOfMonth, format } from 'date-fns';
 import { useMemo } from 'react';
+import { toast } from 'sonner';
 
 const formatVND = (value: number) => {
     return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(value);
@@ -52,6 +54,30 @@ export default function PerformanceReportPage() {
     const kpiData = reportData?.data || [];
     const kpi = reportData?.kpi || { adr: 0, revpar: 0, occ: 0, alos: 0 };
 
+    const handleExport = () => {
+        downloadCsvReport(`bao-cao-hieu-suat-${start}-${end}.csv`, [
+            {
+                title: `Tổng quan Hiệu suất KPIs (${start} đến ${end})`,
+                headers: ['Chỉ tiêu', 'Giá trị'],
+                rows: [
+                    ['ADR - Giá trung bình 1 phòng/đêm (VND)', kpi.adr ?? 0],
+                    ['RevPAR - Doanh thu trên phòng sẵn có (VND)', kpi.revpar ?? 0],
+                    ['Tỷ lệ lấp đầy OCC (%)', kpi.occ ?? 0],
+                    ['ALOS - Số đêm lưu trú trung bình', kpi.alos ?? 0],
+                    ['Số đêm phòng đã bán', kpi.roomNights ?? 0],
+                    ['Số đêm phòng khả dụng', kpi.availableRoomNights ?? 0],
+                    ['Doanh thu tiền phòng (VND)', kpi.roomRevenue ?? 0],
+                ],
+            },
+            {
+                title: 'Biến động ADR & RevPAR theo ngày',
+                headers: ['Ngày', 'ADR (VND)', 'RevPAR (VND)'],
+                rows: kpiData.map((row: any) => [row.date || '', row.adr ?? 0, row.revpar ?? 0]),
+            },
+        ]);
+        toast.success('Đã xuất báo cáo hiệu suất (.csv)');
+    };
+
     return (
         <div className="space-y-6">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
@@ -80,7 +106,12 @@ export default function PerformanceReportPage() {
                             <SelectItem value="custom">Tùy chỉnh...</SelectItem>
                         </SelectContent>
                     </Select>
-                    <Button variant="outline" className="border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-600">
+                    <Button
+                        variant="outline"
+                        className="border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-600"
+                        onClick={handleExport}
+                        disabled={isLoading}
+                    >
                         <Download className="w-4 h-4 mr-2" />
                         Xuất báo cáo
                     </Button>

@@ -17,7 +17,10 @@ export const useWebsiteMutation = (propertyId: string) => {
   const updateConfig = useMutation({
     mutationFn: (data: UpdateWebsiteConfigDto) =>
       websiteService.updateConfig(propertyId, data),
-    onSuccess: () => {
+    onSuccess: (response) => {
+      if (response?.data) {
+        queryClient.setQueryData(['website-config', propertyId], response.data);
+      }
       queryClient.invalidateQueries({ queryKey: ['website-config', propertyId] });
       toast.success('Cập nhật cấu hình website thành công');
     },

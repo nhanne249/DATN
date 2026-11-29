@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, EntityManager } from 'typeorm';
 import { Vehicle, VehicleStatus } from './entities/vehicle.entity';
@@ -7,6 +11,7 @@ import {
   CreateVehicleDto,
   CreateRentalDto,
   UpdateVehicleDto,
+  UpdateRentalDto,
 } from './dto/rental.dto';
 import {
   addBookingCharge,
@@ -23,6 +28,25 @@ const ALLOWED_TRANSITIONS: Record<RentalStatus, RentalStatus[]> = {
 
 const scoped = (id: string, propertyId?: string) =>
   propertyId ? { id, propertyId } : { id };
+
+const UPDATABLE_VEHICLE_FIELDS = [
+  'plateNumber',
+  'name',
+  'provider',
+  'type',
+  'dailyPrice',
+  'status',
+] as const satisfies ReadonlyArray<keyof UpdateVehicleDto>;
+
+const UPDATABLE_RENTAL_FIELDS = [
+  'vehicleName',
+  'plateNumber',
+  'type',
+  'provider',
+  'guestName',
+  'guestPhone',
+  'notes',
+] as const satisfies ReadonlyArray<keyof UpdateRentalDto>;
 
 @Injectable()
 export class RentalService {
@@ -47,19 +71,56 @@ export class RentalService {
     return this.vehicleRepo.save(vehicle);
   }
 
+  /**
+   * Writes only the edited columns under a row lock (save() would write back a stale status set by a
+   * concurrent rental). The status is owned by rentals while one is ACTIVE, and RENTED is only ever
+   * set by creating a rental.
+   */
   async updateVehicle(id: string, dto: UpdateVehicleDto, propertyId?: string) {
-    const vehicle = await this.vehicleRepo.findOne({ where: scoped(id, propertyId) });
-    if (!vehicle) throw new NotFoundException('Vehicle not found');
+    return this.dataSource.transaction(async (manager) => {
+      const vehicle = await manager.findOne(Vehicle, {
+        where: scoped(id, propertyId),
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!vehicle) throw new NotFoundException('Vehicle not found');
 
-    Object.assign(vehicle, dto);
-    return this.vehicleRepo.save(vehicle);
+      if (dto.status !== undefined && dto.status !== vehicle.status) {
+        if (dto.status === VehicleStatus.RENTED) {
+          throw new BadRequestException(
+            'A vehicle becomes RENTED by creating a rental, not by editing it',
+          );
+        }
+        const activeRental = await manager.exists(VehicleRental, {
+          where: { vehicleId: vehicle.id, status: RentalStatus.ACTIVE },
+        });
+        if (activeRental) {
+          throw new BadRequestException(
+            `Vehicle "${vehicle.name}" has an active rental; complete or cancel it before changing its status`,
+          );
+        }
+      }
+
+      const changes: Partial<Vehicle> = {};
+      for (const key of UPDATABLE_VEHICLE_FIELDS) {
+        if (dto[key] !== undefined) Object.assign(changes, { [key]: dto[key] });
+      }
+      if (Object.keys(changes).length > 0)
+        await manager.update(Vehicle, vehicle.id, changes);
+      return manager.findOneOrFail(Vehicle, { where: { id: vehicle.id } });
+    });
   }
 
   // ===== RENTALS =====
   findAllRentals(propertyId: string) {
     return this.rentalRepo.find({
       where: { propertyId },
-      relations: ['vehicle', 'booking'],
+      relations: [
+        'vehicle',
+        'booking',
+        'booking.rooms',
+        'booking.rooms.room',
+        'booking.guest',
+      ],
       order: { createdAt: 'DESC' },
     });
   }
@@ -163,6 +224,98 @@ export class RentalService {
     );
   }
 
+  async updateRental(id: string, dto: UpdateRentalDto, propertyId?: string) {
+    return this.dataSource.transaction(async (manager) => {
+      const rental = await this.lockRental(manager, id, propertyId);
+      if (rental.status === RentalStatus.CANCELLED) {
+        throw new BadRequestException('Cannot update a cancelled rental');
+      }
+
+      const start = dto.startTime ? new Date(dto.startTime) : rental.startTime;
+      const end = dto.endTime ? new Date(dto.endTime) : rental.endTime;
+      if (end <= start) {
+        throw new BadRequestException('endTime must be after startTime');
+      }
+
+      const pricePerDay = dto.pricePerDay ?? rental.pricePerDay;
+      const days = Math.max(
+        1,
+        Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)),
+      );
+      const totalAmount = round2(days * pricePerDay);
+
+      const changes: Partial<VehicleRental> = {
+        startTime: start,
+        endTime: end,
+        pricePerDay,
+        totalAmount,
+      };
+      for (const key of UPDATABLE_RENTAL_FIELDS) {
+        if (dto[key] !== undefined) Object.assign(changes, { [key]: dto[key] });
+      }
+
+      const nextVehicleId =
+        dto.vehicleId === undefined ? undefined : dto.vehicleId || null;
+      const currentVehicleId = rental.vehicleId ?? null;
+      if (nextVehicleId !== undefined && nextVehicleId !== currentVehicleId) {
+        if (rental.status !== RentalStatus.ACTIVE) {
+          throw new BadRequestException(
+            'Cannot change vehicle of a completed rental',
+          );
+        }
+        if (nextVehicleId) {
+          const newVehicle = await manager.findOne(Vehicle, {
+            where: { id: nextVehicleId, propertyId: rental.propertyId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!newVehicle) throw new NotFoundException('Vehicle not found');
+          if (newVehicle.status !== VehicleStatus.AVAILABLE) {
+            throw new BadRequestException(
+              `Vehicle "${newVehicle.name}" is not available (current status: ${newVehicle.status})`,
+            );
+          }
+          await this.releaseVehicle(manager, rental.vehicleId);
+          await manager.update(Vehicle, nextVehicleId, {
+            status: VehicleStatus.RENTED,
+          });
+          changes.vehicleId = nextVehicleId;
+        } else {
+          await this.releaseVehicle(manager, rental.vehicleId);
+          Object.assign(changes, { vehicleId: null });
+        }
+      }
+
+      const oldBookingId = rental.bookingId ?? null;
+      const nextBookingId =
+        dto.bookingId === undefined ? oldBookingId : dto.bookingId || null;
+      const bookingChanged = nextBookingId !== oldBookingId;
+      if (bookingChanged) {
+        Object.assign(changes, { bookingId: nextBookingId });
+      }
+
+      const applyWrite = () => manager.update(VehicleRental, id, changes);
+
+      if (bookingChanged) {
+        if (nextBookingId) {
+          await addBookingCharge(
+            manager,
+            { bookingId: nextBookingId, propertyId: rental.propertyId },
+            applyWrite,
+          );
+        } else {
+          await applyWrite();
+        }
+        if (oldBookingId) {
+          await recalculateBookingTotals(manager, oldBookingId);
+        }
+      } else {
+        await this.withBookingTotals(manager, rental, applyWrite);
+      }
+
+      return manager.findOneBy(VehicleRental, { id });
+    });
+  }
+
   async recordPickup(id: string, propertyId?: string) {
     return this.dataSource.transaction(async (manager) => {
       const rental = await this.lockRental(manager, id, propertyId);
@@ -215,7 +368,10 @@ export class RentalService {
       );
 
       // Revert vehicle status when rental is completed or cancelled
-      if (status === RentalStatus.COMPLETED || status === RentalStatus.CANCELLED) {
+      if (
+        status === RentalStatus.COMPLETED ||
+        status === RentalStatus.CANCELLED
+      ) {
         await this.releaseVehicle(manager, rental.vehicleId);
       }
 

@@ -36,6 +36,14 @@ export const useChannelMessages = (propertyId: string) => {
   });
 };
 
+export const useMessageTemplates = (propertyId: string) => {
+  return useQuery({
+    queryKey: ['portal', 'channel-manager', 'messages', 'templates', propertyId],
+    queryFn: () => portalService.getMessageTemplates(propertyId).then((res) => res.data),
+    enabled: !!propertyId,
+  });
+};
+
 export const useChannelAllocation = (propertyId: string) => {
   return useQuery({
     queryKey: ['portal', 'channel-manager', 'allocation', propertyId],
@@ -48,6 +56,14 @@ export const useChannelReviews = (propertyId: string) => {
   return useQuery({
     queryKey: ['portal', 'channel-manager', 'reviews', propertyId],
     queryFn: () => portalService.getChannelReviews(propertyId).then((res) => res.data),
+    enabled: !!propertyId,
+  });
+};
+
+export const useReviewTemplates = (propertyId: string) => {
+  return useQuery({
+    queryKey: ['portal', 'channel-manager', 'reviews', 'templates', propertyId],
+    queryFn: () => portalService.getReviewTemplates(propertyId).then((res) => res.data),
     enabled: !!propertyId,
   });
 };
@@ -162,6 +178,12 @@ export const usePortalMutation = (propertyId?: string) => {
     ...withSuccess('Đã áp dụng hàng loạt hạn chế'),
   });
 
+  const deleteChannelRestriction = useMutation({
+    mutationFn: ({ id, propertyId: pid }: { id: string; propertyId: string }) =>
+      portalService.deleteChannelRestriction(id, pid),
+    ...withSuccess('Đã xóa hạn chế kênh'),
+  });
+
   const connectChannel = useMutation({
     mutationFn: portalService.connectChannel,
     ...withSuccess('Đã kết nối kênh mới'),
@@ -189,6 +211,12 @@ export const usePortalMutation = (propertyId?: string) => {
     ...withSuccess('Đã tạo template tin nhắn'),
   });
 
+  const deleteMessageTemplate = useMutation({
+    mutationFn: ({ id, propertyId: pid }: { id: string; propertyId: string }) =>
+      portalService.deleteMessageTemplate(id, pid),
+    ...withSuccess('Đã xóa template tin nhắn'),
+  });
+
   const recalculateAllocation = useMutation({
     mutationFn: portalService.recalculateAllocation,
     ...withSuccess('Đã tính lại allocation'),
@@ -207,6 +235,12 @@ export const usePortalMutation = (propertyId?: string) => {
   const createReviewTemplate = useMutation({
     mutationFn: portalService.createReviewTemplate,
     ...withSuccess('Đã tạo template review'),
+  });
+
+  const deleteReviewTemplate = useMutation({
+    mutationFn: ({ id, propertyId: pid }: { id: string; propertyId: string }) =>
+      portalService.deleteReviewTemplate(id, pid),
+    ...withSuccess('Đã xóa template review'),
   });
 
   const simulateDynamicPricing = useMutation({
@@ -246,9 +280,55 @@ export const usePortalMutation = (propertyId?: string) => {
     ...withSuccess('Đã tạo chi phí định kỳ'),
   });
 
+  const updateRecurringExpense = useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: {
+        propertyId: string;
+        title?: string;
+        amount?: number;
+        interval?: string;
+        nextDueDate?: string;
+        isActive?: boolean;
+      };
+    }) => portalService.updateRecurringExpense(id, payload),
+    ...withSuccess('Đã cập nhật chi phí định kỳ'),
+  });
+
+  const deleteRecurringExpense = useMutation({
+    mutationFn: ({ id, propertyId: pid }: { id: string; propertyId: string }) =>
+      portalService.deleteRecurringExpense(id, pid),
+    ...withSuccess('Đã xóa chi phí định kỳ'),
+  });
+
   const createEInvoice = useMutation({
     mutationFn: portalService.createEInvoice,
     ...withSuccess('Đã tạo hóa đơn điện tử'),
+  });
+
+  const updateEInvoice = useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: {
+        propertyId: string;
+        status?: 'Pending sign' | 'Issued' | 'Rejected';
+        customerName?: string;
+        total?: number;
+      };
+    }) => portalService.updateEInvoice(id, payload),
+    ...withSuccess('Đã cập nhật hóa đơn điện tử'),
+  });
+
+  const deleteEInvoice = useMutation({
+    mutationFn: ({ id, propertyId: pid }: { id: string; propertyId: string }) =>
+      portalService.deleteEInvoice(id, pid),
+    ...withSuccess('Đã xóa hóa đơn nháp'),
   });
 
   const syncEInvoices = useMutation({
@@ -311,20 +391,27 @@ export const usePortalMutation = (propertyId?: string) => {
     createChannelRestriction,
     updateChannelRestriction,
     bulkApplyRestrictions,
+    deleteChannelRestriction,
     connectChannel,
     refreshChannel,
     assignChannelMessage,
     createMessageTemplate,
+    deleteMessageTemplate,
     recalculateAllocation,
     upsertAllocationRule,
     exportChannelReviews,
     createReviewTemplate,
+    deleteReviewTemplate,
     simulateDynamicPricing,
     applyDynamicPricing,
     exportChannelHistory,
     resyncChannels,
     createRecurringExpense,
+    updateRecurringExpense,
+    deleteRecurringExpense,
     createEInvoice,
+    updateEInvoice,
+    deleteEInvoice,
     syncEInvoices,
     updateAccountProfile,
     updateAccountPassword,

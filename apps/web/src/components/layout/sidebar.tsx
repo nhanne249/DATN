@@ -295,6 +295,14 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                                     <TooltipTrigger asChild>
                                         {hasChildren ? (
                                             <button
+                                                type="button"
+                                                aria-label={item.label}
+                                                onClick={() => {
+                                                    onToggle();
+                                                    setExpandedGroups((prev) =>
+                                                        prev.includes(item.label) ? prev : [...prev, item.label]
+                                                    );
+                                                }}
                                                 className={cn(
                                                     'flex h-10 w-10 items-center justify-center rounded-lg mx-auto transition-colors',
                                                     active
@@ -409,6 +417,16 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                                         <Tooltip key={item.label} delayDuration={0}>
                                             <TooltipTrigger asChild>
                                                 <button
+                                                    type="button"
+                                                    aria-label={item.label}
+                                                    onClick={() => {
+                                                        onToggle();
+                                                        if (hasChildren) {
+                                                            setExpandedGroups((prev) =>
+                                                                prev.includes(item.label) ? prev : [...prev, item.label]
+                                                            );
+                                                        }
+                                                    }}
                                                     className={cn(
                                                         'flex h-10 w-10 items-center justify-center rounded-lg mx-auto transition-colors',
                                                         active

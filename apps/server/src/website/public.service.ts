@@ -27,6 +27,7 @@ import { RoomType } from '../room/entities/room-type.entity';
 import { RoomAsset } from '../asset/entities/room-asset.entity';
 import { WebsiteConfig } from './entities/website-config.entity';
 import { CreatePublicBookingDto } from './dto/public-booking.dto';
+import { normalizeAmenities } from './website.service';
 
 export interface PublicRoomType extends RoomType {
   rooms: Room[];
@@ -114,10 +115,13 @@ export class PublicService {
       .createQueryBuilder('property')
       .where('property.status = :active', { active: 'active' });
     if (this.isUuid(value)) {
-      propertyQuery.andWhere('(property.id = :id OR LOWER(property.slug) = :slug)', {
-        id: value,
-        slug: value,
-      });
+      propertyQuery.andWhere(
+        '(property.id = :id OR LOWER(property.slug) = :slug)',
+        {
+          id: value,
+          slug: value,
+        },
+      );
     } else {
       propertyQuery.andWhere('LOWER(property.slug) = :slug', { slug: value });
     }
@@ -133,7 +137,9 @@ export class PublicService {
       config = await this.configRepo
         .createQueryBuilder('config')
         .innerJoinAndSelect('config.property', 'property')
-        .where("config.domain <> '' AND LOWER(config.domain) = :domain", { domain: value })
+        .where("config.domain <> '' AND LOWER(config.domain) = :domain", {
+          domain: value,
+        })
         .andWhere('property.status = :active', { active: 'active' })
         .orderBy('config.createdAt', 'ASC')
         .getOne();
@@ -185,15 +191,88 @@ export class PublicService {
     return stayFromDateKeys(checkInKey, checkOutKey, property);
   }
 
+  private parsePromotions(raw: unknown) {
+    if (!Array.isArray(raw)) return [];
+    const result: Array<{
+      title: string;
+      description?: string;
+      discount?: number | string;
+      validUntil?: string;
+    }> = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+      if (!title) continue;
+      const promo: {
+        title: string;
+        description?: string;
+        discount?: number | string;
+        validUntil?: string;
+      } = { title };
+      if (typeof rec.description === 'string' && rec.description.trim()) {
+        promo.description = rec.description.trim();
+      }
+      if (
+        rec.discount !== undefined &&
+        rec.discount !== null &&
+        String(rec.discount).trim() !== ''
+      ) {
+        const numeric = Number(rec.discount);
+        promo.discount = Number.isFinite(numeric)
+          ? numeric
+          : String(rec.discount).trim();
+      }
+      if (typeof rec.validUntil === 'string' && rec.validUntil.trim()) {
+        const validUntil = rec.validUntil.trim();
+        if (!Number.isNaN(Date.parse(validUntil))) {
+          promo.validUntil = validUntil;
+        }
+      }
+      result.push(promo);
+    }
+    return result;
+  }
+
   async getPublicConfig(slug: string) {
     const { property, config } = await this.resolvePropertyBySlug(slug);
     const hero =
       config?.heroSection && typeof config.heroSection === 'object'
         ? (config.heroSection as Record<string, unknown>)
         : {};
-    const features = Array.isArray(config?.features) ? config.features : [];
+    const social =
+      config?.socialLinks && typeof config.socialLinks === 'object'
+        ? (config.socialLinks as Record<string, unknown>)
+        : {};
+    const amenities = normalizeAmenities(config?.features);
+    const promotions = this.parsePromotions(hero.promotions);
+
+    const activeRoomTypes =
+      (await this.roomTypeRepo.find({
+        where: { propertyId: property.id, isActive: true },
+        relations: ['rooms'],
+      })) ?? [];
+    const totalRooms = activeRoomTypes.reduce(
+      (sum, rt) =>
+        sum +
+        (rt.rooms || []).filter(
+          (room) => !OUT_OF_SERVICE_ROOM_STATUSES.includes(room.status),
+        ).length,
+      0,
+    );
+
     const publicConfig: Partial<WebsiteConfig> = config ? { ...config } : {};
     delete publicConfig.property;
+
+    const facebookUrl =
+      this.pickString(social, 'facebookUrl') ||
+      this.pickString(social, 'facebook');
+    const instagramUrl =
+      this.pickString(social, 'instagramUrl') ||
+      this.pickString(social, 'instagram');
+    const googleMapsUrl =
+      this.pickString(social, 'googleMapsUrl') ||
+      this.pickString(social, 'googleMaps');
 
     return {
       ...publicConfig,
@@ -213,11 +292,33 @@ export class PublicService {
       hotelName: this.pickString(hero, 'title') || property.name,
       tagline: this.pickString(hero, 'subtitle'),
       description: this.pickString(hero, 'description'),
-      bannerUrl: this.pickString(hero, 'bannerUrl') || null,
+      address: this.pickString(hero, 'address') || property.address || '',
+      phone: this.pickString(hero, 'phone') || property.phone || '',
+      email: this.pickString(hero, 'email') || property.email || '',
+      logoUrl: this.pickString(hero, 'logoUrl') || property.logo || null,
+      bannerUrl:
+        this.pickString(hero, 'bannerUrl') ||
+        this.pickString(hero, 'imageUrl') ||
+        null,
       primaryColor: this.pickString(hero, 'primaryColor') || '#2563eb',
       accentColor: this.pickString(hero, 'accentColor') || '#10b981',
-      amenities: features,
-      promotions: [],
+      amenities,
+      promotions,
+      socialLinks: {
+        ...(facebookUrl ? { facebookUrl } : {}),
+        ...(instagramUrl ? { instagramUrl } : {}),
+        ...(googleMapsUrl ? { googleMapsUrl } : {}),
+      },
+      googleMapsUrl,
+      facebookUrl,
+      instagramUrl,
+      metaTitle: this.pickString(hero, 'metaTitle'),
+      metaDescription: this.pickString(hero, 'metaDescription'),
+      stats: {
+        totalRooms,
+        roomTypesCount: activeRoomTypes.length,
+        amenitiesCount: amenities.length,
+      },
     };
   }
 
@@ -256,15 +357,9 @@ export class PublicService {
         (room) => !OUT_OF_SERVICE_ROOM_STATUSES.includes(room.status),
       );
 
-      // Attach assets to each room
-      const roomsWithAssets = sellableRooms.map((room) => ({
-        ...room,
-        assets: assetsByRoom[room.id] || [],
-      }));
-
       return {
         ...roomType,
-        rooms: roomsWithAssets,
+        rooms: sellableRooms,
         availableCount: sellableRooms.length,
         assets: this.aggregateRoomAssets(
           assetsByRoom,
@@ -274,9 +369,18 @@ export class PublicService {
     });
   }
 
-  async getPublicRooms(slug: string): Promise<PublicRoomType[]> {
+  /** Public payload: room photos only — no room numbers, statuses, notes or per-room assets. */
+  private toPublicRoomType(roomType: PublicRoomType) {
+    return {
+      ...roomType,
+      rooms: roomType.rooms.map((room) => ({ photos: room.photos ?? [] })),
+    };
+  }
+
+  async getPublicRooms(slug: string) {
     const { property } = await this.resolvePropertyBySlug(slug);
-    return this.loadPublicRoomTypes(property);
+    const roomTypes = await this.loadPublicRoomTypes(property);
+    return roomTypes.map((roomType) => this.toPublicRoomType(roomType));
   }
 
   async getAvailability(slug: string, checkIn: string, checkOut: string) {
@@ -296,13 +400,27 @@ export class PublicService {
         const availableRooms = roomType.rooms.filter(
           (room) => !busy.has(room.id),
         );
-        return {
+        return this.toPublicRoomType({
           ...roomType,
           rooms: availableRooms,
           availableCount: availableRooms.length,
-        };
+        });
       })
       .filter((roomType) => roomType.availableCount > 0);
+  }
+
+  /** What the website visitor typed, when it differs from the guest profile matched by phone. */
+  private bookerContactNote(
+    guest: Guest,
+    name: string,
+    email?: string,
+  ): string | undefined {
+    const same = (a?: string | null, b?: string) =>
+      (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+    const differs =
+      !same(guest.name, name) || (!!email && !same(guest.email, email));
+    if (!differs) return undefined;
+    return `[Website] Người đặt: ${name}${email ? ` · ${email}` : ''}`;
   }
 
   async createPublicBooking(slug: string, dto: CreatePublicBookingDto) {
@@ -314,6 +432,13 @@ export class PublicService {
     });
     if (!roomType) {
       throw new NotFoundException('Room type not found');
+    }
+    const adults = dto.adults ?? 1;
+    const children = dto.children ?? 0;
+    if (adults > roomType.maxAdults || children > roomType.maxChildren) {
+      throw new BadRequestException(
+        `${roomType.name} fits at most ${roomType.maxAdults} adult(s) and ${roomType.maxChildren} child(ren)`,
+      );
     }
 
     const guestName = dto.guestName.trim();
@@ -336,15 +461,13 @@ export class PublicService {
           );
         }
 
+        // The phone the visitor typed identifies the guest; an e-mail alone could attach the
+        // booking to someone else's profile and drop the booker's own phone number.
+        const existing = await manager.findOne(Guest, {
+          where: { propertyId: property.id, phone: guestPhone },
+        });
         const guest =
-          (await manager.findOne(Guest, {
-            where: { propertyId: property.id, phone: guestPhone },
-          })) ||
-          (guestEmail
-            ? await manager.findOne(Guest, {
-                where: { propertyId: property.id, email: guestEmail },
-              })
-            : null) ||
+          existing ??
           (await manager.save(
             manager.create(Guest, {
               propertyId: property.id,
@@ -353,6 +476,12 @@ export class PublicService {
               email: guestEmail,
             }),
           ));
+        const contactNote = existing
+          ? this.bookerContactNote(existing, guestName, guestEmail)
+          : undefined;
+        const notes =
+          [dto.notes?.trim(), contactNote].filter(Boolean).join('\n') ||
+          undefined;
 
         return this.bookingService.insertBooking(manager, {
           bookingCode,
@@ -362,9 +491,9 @@ export class PublicService {
           checkOut: stay.checkOut,
           status: BookingStatus.PENDING,
           source: 'website',
-          notes: dto.notes?.trim() || undefined,
-          adults: dto.adults ?? 1,
-          children: dto.children ?? 0,
+          notes,
+          adults,
+          children,
           rooms: [
             {
               roomId: room.id,

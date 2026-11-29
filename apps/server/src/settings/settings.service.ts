@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Not, Repository } from 'typeorm';
 import { PaymentMethod } from './entities/payment-method.entity';
 import { BankAccount } from './entities/bank-account.entity';
 import { BookingSource } from './entities/booking-source.entity';
@@ -41,7 +41,7 @@ export class SettingsService {
     private readonly categoryRepo: Repository<Category>,
     @InjectRepository(PrintTemplate)
     private readonly printTemplateRepo: Repository<PrintTemplate>,
-  ) { }
+  ) {}
 
   // ===== PAYMENT METHODS =====
   getPaymentMethods(propertyId: string) {
@@ -56,15 +56,23 @@ export class SettingsService {
     return this.paymentMethodRepo.save(method);
   }
 
-  async updatePaymentMethod(id: string, dto: UpdatePaymentMethodDto, propertyId?: string) {
-    const method = await this.paymentMethodRepo.findOne({ where: scoped(id, propertyId) });
+  async updatePaymentMethod(
+    id: string,
+    dto: UpdatePaymentMethodDto,
+    propertyId?: string,
+  ) {
+    const method = await this.paymentMethodRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!method) throw new NotFoundException('Payment method not found');
     Object.assign(method, dto);
     return this.paymentMethodRepo.save(method);
   }
 
   async removePaymentMethod(id: string, propertyId?: string) {
-    const method = await this.paymentMethodRepo.findOne({ where: scoped(id, propertyId) });
+    const method = await this.paymentMethodRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!method) throw new NotFoundException('Payment method not found');
     await this.paymentMethodRepo.remove(method);
     return { success: true };
@@ -89,8 +97,14 @@ export class SettingsService {
     return this.bankAccountRepo.save(account);
   }
 
-  async updateBankAccount(id: string, dto: UpdateBankAccountDto, propertyId?: string) {
-    const account = await this.bankAccountRepo.findOne({ where: scoped(id, propertyId) });
+  async updateBankAccount(
+    id: string,
+    dto: UpdateBankAccountDto,
+    propertyId?: string,
+  ) {
+    const account = await this.bankAccountRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!account) throw new NotFoundException('Bank account not found');
     if (dto.isDefault) {
       await this.bankAccountRepo.update(
@@ -103,7 +117,9 @@ export class SettingsService {
   }
 
   async removeBankAccount(id: string, propertyId?: string) {
-    const account = await this.bankAccountRepo.findOne({ where: scoped(id, propertyId) });
+    const account = await this.bankAccountRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!account) throw new NotFoundException('Bank account not found');
     await this.bankAccountRepo.remove(account);
     return { success: true };
@@ -126,15 +142,23 @@ export class SettingsService {
     return this.bookingSourceRepo.save(source);
   }
 
-  async updateBookingSource(id: string, dto: UpdateBookingSourceDto, propertyId?: string) {
-    const source = await this.bookingSourceRepo.findOne({ where: scoped(id, propertyId) });
+  async updateBookingSource(
+    id: string,
+    dto: UpdateBookingSourceDto,
+    propertyId?: string,
+  ) {
+    const source = await this.bookingSourceRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!source) throw new NotFoundException('Booking source not found');
     Object.assign(source, dto);
     return this.bookingSourceRepo.save(source);
   }
 
   async removeBookingSource(id: string, propertyId?: string) {
-    const source = await this.bookingSourceRepo.findOne({ where: scoped(id, propertyId) });
+    const source = await this.bookingSourceRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!source) throw new NotFoundException('Booking source not found');
     await this.bookingSourceRepo.remove(source);
     return { success: true };
@@ -154,28 +178,49 @@ export class SettingsService {
   }
 
   async updateLabel(id: string, dto: UpdateLabelDto, propertyId?: string) {
-    const label = await this.labelRepo.findOne({ where: scoped(id, propertyId) });
+    const label = await this.labelRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!label) throw new NotFoundException('Label not found');
     Object.assign(label, dto);
     return this.labelRepo.save(label);
   }
 
   async removeLabel(id: string, propertyId?: string) {
-    const label = await this.labelRepo.findOne({ where: scoped(id, propertyId) });
+    const label = await this.labelRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!label) throw new NotFoundException('Label not found');
     await this.labelRepo.remove(label);
     return { success: true };
   }
 
   // ===== CATEGORIES =====
-  getCategories(propertyId: string, type?: string) {
-    const where: { propertyId: string; type?: string } = { propertyId };
-    if (type) where.type = type;
-
+  /** `type` keeps one type only; `excludeType` drops one (e.g. expense categories). */
+  getCategories(
+    propertyId: string,
+    type?: string,
+    options: { excludeType?: string } = {},
+  ) {
+    const typeFilter = type
+      ? { type }
+      : options.excludeType
+        ? { type: Not(options.excludeType) }
+        : {};
     return this.categoryRepo.find({
-      where,
+      where: { propertyId, ...typeFilter },
       order: { createdAt: 'DESC' },
     });
+  }
+
+  /** Type of a category of the property (404 when it is not there). */
+  async getCategoryType(id: string, propertyId?: string): Promise<string> {
+    const category = await this.categoryRepo.findOne({
+      where: scoped(id, propertyId),
+      select: ['id', 'type'],
+    });
+    if (!category) throw new NotFoundException('Category not found');
+    return category.type;
   }
 
   createCategory(dto: CreateCategoryDto) {
@@ -187,8 +232,14 @@ export class SettingsService {
     return this.categoryRepo.save(category);
   }
 
-  async updateCategory(id: string, dto: UpdateCategoryDto, propertyId?: string) {
-    const category = await this.categoryRepo.findOne({ where: scoped(id, propertyId) });
+  async updateCategory(
+    id: string,
+    dto: UpdateCategoryDto,
+    propertyId?: string,
+  ) {
+    const category = await this.categoryRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!category) throw new NotFoundException('Category not found');
 
     Object.assign(category, dto);
@@ -196,7 +247,9 @@ export class SettingsService {
   }
 
   async removeCategory(id: string, propertyId?: string) {
-    const category = await this.categoryRepo.findOne({ where: scoped(id, propertyId) });
+    const category = await this.categoryRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!category) throw new NotFoundException('Category not found');
     await this.categoryRepo.remove(category);
     return { success: true };
@@ -233,8 +286,14 @@ export class SettingsService {
     return this.printTemplateRepo.save(created);
   }
 
-  async updatePrintTemplate(id: string, dto: UpdatePrintTemplateDto, propertyId?: string) {
-    const template = await this.printTemplateRepo.findOne({ where: scoped(id, propertyId) });
+  async updatePrintTemplate(
+    id: string,
+    dto: UpdatePrintTemplateDto,
+    propertyId?: string,
+  ) {
+    const template = await this.printTemplateRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!template) throw new NotFoundException('Print template not found');
 
     Object.assign(template, dto);
@@ -242,7 +301,9 @@ export class SettingsService {
   }
 
   async removePrintTemplate(id: string, propertyId?: string) {
-    const template = await this.printTemplateRepo.findOne({ where: scoped(id, propertyId) });
+    const template = await this.printTemplateRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!template) throw new NotFoundException('Print template not found');
     await this.printTemplateRepo.remove(template);
     return { success: true };

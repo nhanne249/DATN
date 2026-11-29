@@ -190,7 +190,8 @@ export class BookingController {
   @Delete('service-usages/:id')
   @AuditLog('DELETE_SERVICE_USAGE')
   @ApiOperation({ summary: 'Delete a service usage' })
-  @RequirePermission('entity.booking', 'delete')
+  // Removing a bill line edits the booking (same right as adding one), it doesn't delete it
+  @RequirePermission('entity.booking', 'update')
   removeServiceUsage(
     @Param('id', ParseUUIDPipe) id: string,
     @ScopedPropertyId() propertyId?: string,

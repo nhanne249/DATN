@@ -45,7 +45,7 @@ describe('MinibarService', () => {
   }
   txExistsQb.getExists = jest.fn();
   const itemRepo = { findOne: jest.fn(), remove: jest.fn() };
-  const txRepo = { createQueryBuilder: jest.fn(() => txExistsQb) };
+  const txRepo = { createQueryBuilder: jest.fn(() => txExistsQb), find: jest.fn() };
   const service = new MinibarService(itemRepo as any, txRepo as any, dataSource as any);
   const base = {
     propertyId: 'prop-1',
@@ -161,6 +161,18 @@ describe('MinibarService', () => {
       txExistsQb.getExists.mockResolvedValueOnce(false);
       await service.deleteItem('item-1', 'prop-1');
       expect(itemRepo.remove).toHaveBeenCalledWith({ id: 'item-1', propertyId: 'prop-1' });
+    });
+  });
+
+  describe('findTransactions', () => {
+    it('loads room and booking relations for history display', async () => {
+      txRepo.find.mockResolvedValueOnce([]);
+      await service.findTransactions('prop-1', 'room-1', 'br-1');
+      expect(txRepo.find).toHaveBeenCalledWith({
+        where: { propertyId: 'prop-1', roomId: 'room-1', bookingRoomId: 'br-1' },
+        relations: ['item', 'staff', 'room', 'bookingRoom', 'bookingRoom.booking'],
+        order: { createdAt: 'DESC' },
+      });
     });
   });
 });

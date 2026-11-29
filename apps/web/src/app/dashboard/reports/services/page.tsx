@@ -1,16 +1,18 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { DateRangePicker } from '@/components/ui/date-range-picker';
 import { DateRange } from 'react-day-picker';
-import { format } from 'date-fns';
+import { format, subDays, startOfMonth, endOfMonth } from 'date-fns';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Download, Calendar as CalendarIcon, ConciergeBell, Coffee, Wine, Bath, Utensils } from 'lucide-react';
+import { Download, Calendar as CalendarIcon, ConciergeBell, Coffee, Wine, Utensils } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LabelList } from 'recharts';
-import axiosInstance from '@/lib/axios';
+import { toast } from 'sonner';
 import { useAuthStore } from '@/store/use-auth-store';
+import { useServicesReport } from '@/features/bookings/hooks/use-reports';
+import { downloadCsvReport } from '@/features/bookings/services/report.service';
 
 // static data removed
 
@@ -18,37 +20,66 @@ const formatVND = (value: number) => {
     return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(value);
 };
 
+const getDatesFromPeriod = (period: string, customRange?: DateRange) => {
+    const now = new Date();
+    let start = subDays(now, 7);
+    let end = now;
+
+    switch (period) {
+        case '7days': start = subDays(now, 7); break;
+        case '30days': start = subDays(now, 30); break;
+        case 'thisMonth': start = startOfMonth(now); end = endOfMonth(now); break;
+        case 'custom':
+            if (customRange?.from && customRange?.to) {
+                start = customRange.from;
+                end = customRange.to;
+            }
+            break;
+    }
+    return {
+        start: format(start, 'yyyy-MM-dd'),
+        end: format(end, 'yyyy-MM-dd')
+    };
+};
+
 export default function ServicesReportPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || process.env.NEXT_PUBLIC_DEFAULT_PROPERTY_ID || '';
     const [period, setPeriod] = useState('7days');
     const [customDateRange, setCustomDateRange] = useState<DateRange | undefined>();
-    const [data, setData] = useState<any[]>([]);
-    const [trendData, setTrendData] = useState<any[]>([]);
-    const [kpi, setKpi] = useState({ totalRev: 0, totalQty: 0, topRev: { name: 'N/A', revenue: 0 }, topCnt: { name: 'N/A', count: 0 } });
 
-    React.useEffect(() => {
-        const fetchData = async () => {
-            if (!propertyId) return;
-            try {
-                const params: Record<string, string> = { propertyId, period };
-                if (period === 'custom' && customDateRange?.from && customDateRange?.to) {
-                    params.startDate = format(customDateRange.from, 'yyyy-MM-dd');
-                    params.endDate = format(customDateRange.to, 'yyyy-MM-dd');
-                } else if (period === 'custom') {
-                    return;
-                }
-                const res = await axiosInstance.get('/reports/services', { params });
-                const json = res.data;
-                if (json.data) setData(json.data);
-                if (json.trendData) setTrendData(json.trendData);
-                if (json.kpi) setKpi(json.kpi);
-            } catch (err) {
-                console.error("Error fetching services report", err);
-            }
-        };
-        fetchData();
-    }, [period, customDateRange, propertyId]);
+    const { start, end } = useMemo(() => getDatesFromPeriod(period, customDateRange), [period, customDateRange]);
+    const { data: reportData, isLoading } = useServicesReport(propertyId, start, end);
+
+    const data = reportData?.data || [];
+    const trendData = reportData?.trendData || [];
+    const kpi = reportData?.kpi || { totalRev: 0, totalQty: 0, topRev: { name: 'N/A', revenue: 0 }, topCnt: { name: 'N/A', count: 0 } };
+
+    const handleExport = () => {
+        downloadCsvReport(`bao-cao-dich-vu-${start}-${end}.csv`, [
+            {
+                title: `Tổng quan Dịch vụ (${start} đến ${end})`,
+                headers: ['Chỉ tiêu', 'Giá trị'],
+                rows: [
+                    ['Doanh thu dịch vụ (VND)', kpi.totalRev ?? 0],
+                    ['Tổng số lượng sản phẩm', kpi.totalQty ?? 0],
+                    ['Dịch vụ doanh thu cao nhất', `${kpi.topRev?.name || 'N/A'} (${kpi.topRev?.revenue ?? 0} VND)`],
+                    ['Dịch vụ bán chạy nhất', `${kpi.topCnt?.name || 'N/A'} (${kpi.topCnt?.count ?? 0} lượt)`],
+                ],
+            },
+            {
+                title: 'Chi tiết Doanh thu theo Dịch vụ',
+                headers: ['Tên dịch vụ', 'Số lượng', 'Doanh thu (VND)'],
+                rows: data.map((row: any) => [row.name || '', row.quantity ?? 0, row.revenue ?? 0]),
+            },
+            {
+                title: 'Xu hướng tiêu thụ Dịch vụ (7 ngày)',
+                headers: ['Ngày', 'Doanh thu dịch vụ (VND)'],
+                rows: trendData.map((row: any) => [row.time || '', row.services ?? 0]),
+            },
+        ]);
+        toast.success('Đã xuất báo cáo dịch vụ (.csv)');
+    };
 
     return (
         <div className="space-y-6">
@@ -79,7 +110,12 @@ export default function ServicesReportPage() {
                             <SelectItem value="custom">Tùy chỉnh...</SelectItem>
                         </SelectContent>
                     </Select>
-                    <Button variant="outline" className="border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-600">
+                    <Button
+                        variant="outline"
+                        className="border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-600"
+                        onClick={handleExport}
+                        disabled={isLoading}
+                    >
                         <Download className="w-4 h-4 mr-2" />
                         Xuất báo cáo
                     </Button>

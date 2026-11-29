@@ -50,6 +50,7 @@ const iconMap: any = {
 export default function DashboardPage() {
 
     const { activePropertyId: propertyId } = useAuthStore();
+    const [searchQuery, setSearchQuery] = useState('');
     
     // Default 30 days range
     const [dateRange, setDateRange] = useState<DateRange | undefined>({
@@ -204,7 +205,7 @@ export default function DashboardPage() {
                 {/* Room Status Tabs */}
                 <Card className="bg-gray-50 border-gray-200">
                     <CardContent className="p-0">
-                        <Tabs defaultValue="unassigned">
+                        <Tabs defaultValue={data.roomStatusTabs?.[0]?.key || 'confirmed'}>
                             <div className="border-b border-gray-200 px-4 flex overflow-x-auto">
                                 <TabsList className="bg-transparent h-12 gap-0 flex-shrink-0">
                                     {data.roomStatusTabs.map((tab: any) => (
@@ -222,12 +223,27 @@ export default function DashboardPage() {
                                 </TabsList>
                             </div>
 
-                            {data.roomStatusTabs.map((tab: any) => (
+                            {data.roomStatusTabs.map((tab: any) => {
+                                const normalizedQuery = searchQuery.trim().toLowerCase();
+                                const filteredRows = data.tableData.filter((b: any) => {
+                                    if (!b.tabs.includes(tab.key)) return false;
+                                    if (!normalizedQuery) return true;
+                                    return (
+                                        b.code?.toLowerCase().includes(normalizedQuery) ||
+                                        b.guestName?.toLowerCase().includes(normalizedQuery) ||
+                                        b.rooms?.toLowerCase().includes(normalizedQuery) ||
+                                        b.source?.toLowerCase().includes(normalizedQuery)
+                                    );
+                                });
+
+                                return (
                                 <TabsContent key={tab.key} value={tab.key} className="p-4">
                                     <div className="flex items-center gap-4 mb-4">
                                         <div className="relative flex-1 max-w-sm">
                                             <Input
                                                 type="text"
+                                                value={searchQuery}
+                                                onChange={(e) => setSearchQuery(e.target.value)}
                                                 placeholder="Tìm kiếm mã đặt phòng, tên khách..."
                                                 className="w-full border-gray-200 bg-white text-gray-600 placeholder:text-gray-400 focus-visible:ring-1 focus-visible:ring-blue-500"
                                             />
@@ -250,7 +266,7 @@ export default function DashboardPage() {
                                                 </TableRow>
                                             </TableHeader>
                                             <TableBody>
-                                                {data.tableData.filter((b: any) => b.tabs.includes(tab.key)).map((b: any) => (
+                                                {filteredRows.map((b: any) => (
                                                     <TableRow key={b.id} className="border-gray-200 hover:bg-gray-100/30">
                                                         <TableCell className="font-medium text-blue-400">{b.code}</TableCell>
                                                         <TableCell className="text-gray-600">{b.rooms || 'Chưa xếp'}</TableCell>
@@ -266,7 +282,7 @@ export default function DashboardPage() {
                                                         </TableCell>
                                                     </TableRow>
                                                 ))}
-                                                {data.tableData.filter((b: any) => b.tabs.includes(tab.key)).length === 0 && (
+                                                {filteredRows.length === 0 && (
                                                     <TableRow>
                                                         <TableCell colSpan={8} className="text-center text-gray-400 py-6">
                                                             Không có dữ liệu
@@ -277,7 +293,8 @@ export default function DashboardPage() {
                                         </Table>
                                     </div>
                                 </TabsContent>
-                            ))}
+                                );
+                            })}
                         </Tabs>
                     </CardContent>
                 </Card>

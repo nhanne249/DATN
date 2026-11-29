@@ -1,17 +1,31 @@
 'use client';
 
 import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { useAccountSummary, usePortalMutation } from '@/features/portal/hooks/use-portal';
+import { useAuthStore } from '@/store/use-auth-store';
 import { toast } from 'sonner';
 import axiosInstance from '@/lib/axios';
 import Image from 'next/image';
 
 export default function AccountPage() {
+  const queryClient = useQueryClient();
+  const { activePropertyId, user: authUser } = useAuthStore();
+  const propertyId =
+    activePropertyId || authUser?.propertyId || process.env.NEXT_PUBLIC_DEFAULT_PROPERTY_ID || '';
+
+  const { data: propertyData } = useQuery({
+    queryKey: ['property', propertyId],
+    queryFn: () => axiosInstance.get<{ id: string; name?: string }>(`/properties/${propertyId}`).then((res) => res.data),
+    enabled: !!propertyId,
+    retry: false,
+  });
+
   const { data, isLoading } = useAccountSummary();
   const user = data?.user;
   const security = data?.security;
@@ -28,11 +42,15 @@ export default function AccountPage() {
   });
 
   // 2FA state
-  const [twoFAEnabled, setTwoFAEnabled] = useState<boolean>(security?.twoFactorEnabled ?? false);
+  const [twoFAOverride, setTwoFAOverride] = useState<boolean | null>(null);
   const [twoFADialog, setTwoFADialog] = useState<'setup' | 'disable' | null>(null);
   const [qrData, setQrData] = useState<{ qrDataUrl: string; secret: string } | null>(null);
   const [totpCode, setTotpCode] = useState('');
   const [twoFALoading, setTwoFALoading] = useState(false);
+
+  const isTwoFAEnabled = security?.twoFactorEnabled ?? twoFAOverride ?? false;
+  const currentPropertyName =
+    propertyData?.name || authUser?.propertyName || (propertyId ? propertyId : 'Chưa gán cơ sở');
 
   const handleSetup2FA = async () => {
     setTwoFALoading(true);
@@ -51,8 +69,9 @@ export default function AccountPage() {
     try {
       await axiosInstance.post('/auth/2fa/enable', { token: totpCode });
       toast.success('Đã bật xác thực 2 lớp');
-      setTwoFAEnabled(true);
+      setTwoFAOverride(true);
       setTwoFADialog(null);
+      await queryClient.invalidateQueries({ queryKey: ['portal', 'account', 'summary'] });
     } catch { toast.error('Mã không hợp lệ'); }
     finally { setTwoFALoading(false); }
   };
@@ -63,8 +82,9 @@ export default function AccountPage() {
     try {
       await axiosInstance.post('/auth/2fa/disable', { token: totpCode });
       toast.success('Đã tắt xác thực 2 lớp');
-      setTwoFAEnabled(false);
+      setTwoFAOverride(false);
       setTwoFADialog(null);
+      await queryClient.invalidateQueries({ queryKey: ['portal', 'account', 'summary'] });
     } catch { toast.error('Mã không hợp lệ'); }
     finally { setTwoFALoading(false); }
   };
@@ -114,7 +134,12 @@ export default function AccountPage() {
             Quản lý thông tin đăng nhập, bảo mật và tùy chỉnh thông báo.
           </p>
         </div>
-        <Badge className="bg-emerald-600/20 text-emerald-700">Role: {user?.role || 'loading'}</Badge>
+        <div className="flex items-center gap-2">
+          <Badge className={isTwoFAEnabled ? 'bg-emerald-600/20 text-emerald-700' : 'bg-amber-500/20 text-amber-700'}>
+            {isTwoFAEnabled ? '2FA: Đang bật' : '2FA: Chưa bật'}
+          </Badge>
+          <Badge className="bg-emerald-600/20 text-emerald-700">Role: {user?.role || 'loading'}</Badge>
+        </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
@@ -149,8 +174,12 @@ export default function AccountPage() {
                 />
               </div>
               <div className="space-y-2">
-                <label className="text-xs uppercase tracking-wide text-gray-400">Default property</label>
-                <Input defaultValue="HT Downtown" className="border-gray-300 bg-white text-gray-700" />
+                <label className="text-xs uppercase tracking-wide text-gray-400">Cơ sở hiện tại</label>
+                <Input
+                  readOnly
+                  value={currentPropertyName}
+                  className="border-gray-300 bg-gray-100 text-gray-700 cursor-default"
+                />
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -223,12 +252,12 @@ export default function AccountPage() {
                 <div>
                   <p className="font-medium text-gray-900">Xác thực 2 lớp (2FA)</p>
                   <p className="mt-1 text-xs text-gray-500">
-                    {twoFAEnabled || security?.twoFactorEnabled
-                      ? '✅ Đã bật — tài khoản được bảo vệ'
-                      : '⚠️ Chưa bật — nên kích hoạt'}
+                    {isTwoFAEnabled
+                      ? 'Đã bật — tài khoản được bảo vệ'
+                      : 'Chưa bật — nên kích hoạt'}
                   </p>
                 </div>
-                {(twoFAEnabled || security?.twoFactorEnabled) ? (
+                {isTwoFAEnabled ? (
                   <Button size="sm" variant="outline" className="text-red-600 border-red-300" onClick={() => { setTotpCode(''); setTwoFADialog('disable'); }}>
                     Tắt 2FA
                   </Button>

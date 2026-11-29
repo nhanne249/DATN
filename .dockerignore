@@ -3,6 +3,9 @@ apps/*/node_modules
 packages/*/node_modules
 .git
 .env
+**/.env
+**/.env.*
+!**/.env.example
 dist
 apps/*/dist
 packages/*/dist

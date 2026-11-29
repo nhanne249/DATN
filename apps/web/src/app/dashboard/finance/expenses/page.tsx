@@ -49,7 +49,8 @@ export default function ExpensesPage() {
     const { data: categories = [], refetch: refetchCategories } = useQuery({
         queryKey: ['settings-categories', propertyId, 'expense'],
         queryFn: async () => {
-            const res = await axiosInstance.get('/settings/categories', { params: { propertyId } });
+            // type=expense: finance users may read expense categories without room-settings rights
+            const res = await axiosInstance.get('/settings/categories', { params: { propertyId, type: 'expense' } });
             const data: unknown = res.data;
             return Array.isArray(data) ? data.filter((c: { type?: string }) => c.type === 'expense') : [];
         },

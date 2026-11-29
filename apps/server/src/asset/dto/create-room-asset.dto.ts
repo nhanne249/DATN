@@ -5,23 +5,21 @@ import {
   IsInt,
   Min,
   IsNotEmpty,
+  IsUUID,
   IsObject,
 } from 'class-validator';
 
 export class CreateRoomAssetDto {
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsUUID()
   propertyId: string;
 
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsUUID()
   roomId: string;
 
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsUUID()
   schemaId: string;
 
   @ApiProperty()

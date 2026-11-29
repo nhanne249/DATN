@@ -2,11 +2,13 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   Patch,
   Post,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -32,6 +34,21 @@ import { PermissionGuard } from '../auth/guards/permission.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { RequirePermission } from '../auth/decorators/require-permission.decorator';
 import { MANAGEMENT_ROLES } from '../auth/constants/role-groups.constant';
+import { PermissionService } from '../permission/permission.service';
+import type {
+  RequestWithUser,
+  UserPayload,
+} from '../common/interfaces/request-with-user.interface';
+
+/**
+ * Each settings list is gated by the module that uses it (the same mapping as the dashboard's
+ * settings menu): labels → rooms, booking sources → bookings, payment methods / bank accounts
+ * → finance, print templates → invoices. Categories depend on their type: expense categories
+ * belong to finance, guest / booking categories to rooms.
+ */
+const EXPENSE_CATEGORY = 'expense';
+const categoryResource = (type?: string | null) =>
+  type === EXPENSE_CATEGORY ? 'entity.finance' : 'entity.room';
 
 /*
  * Update/delete routes scope the record by the propertyId the PropertyAccessGuard
@@ -43,45 +60,112 @@ import { MANAGEMENT_ROLES } from '../auth/constants/role-groups.constant';
 @UseGuards(JwtAuthGuard, RolesGuard, PropertyAccessGuard, PermissionGuard)
 @Roles(...MANAGEMENT_ROLES)
 export class SettingsController {
-  constructor(private readonly settingsService: SettingsService) { }
+  constructor(
+    private readonly settingsService: SettingsService,
+    private readonly permissionService: PermissionService,
+  ) {}
 
+  private can(user: UserPayload, resourceKey: string, actionCode: string) {
+    return this.permissionService.hasPermission({
+      userId: user.id,
+      jwtRole: user.role,
+      resourceKey,
+      actionCode,
+    });
+  }
+
+  /** The actor needs `action` on the resource of every category type involved. */
+  private async assertCategoryAccess(
+    user: UserPayload,
+    types: Array<string | undefined>,
+    action: string,
+  ) {
+    const resources = new Set(
+      types.filter((t) => t !== undefined).map(categoryResource),
+    );
+    for (const resource of resources) {
+      if (!(await this.can(user, resource, action))) {
+        throw new ForbiddenException(
+          `Bạn không có quyền thực hiện hành động này (${resource}:${action})`,
+        );
+      }
+    }
+  }
+
+  /** Without `type`: every category the actor may see (room and/or expense categories). */
   @Get('categories')
-  @RequirePermission('entity.permission', 'view')
-  getCategories(
+  async getCategories(
+    @Req() req: RequestWithUser,
     @Query('propertyId') propertyId: string,
     @Query('type') type?: string,
   ) {
-    return this.settingsService.getCategories(propertyId, type);
+    if (type) {
+      await this.assertCategoryAccess(req.user, [type], 'view');
+      return this.settingsService.getCategories(propertyId, type);
+    }
+    const [rooms, finance] = await Promise.all([
+      this.can(req.user, categoryResource(undefined), 'view'),
+      this.can(req.user, categoryResource(EXPENSE_CATEGORY), 'view'),
+    ]);
+    if (rooms && finance) return this.settingsService.getCategories(propertyId);
+    if (rooms)
+      return this.settingsService.getCategories(propertyId, undefined, {
+        excludeType: EXPENSE_CATEGORY,
+      });
+    if (finance)
+      return this.settingsService.getCategories(propertyId, EXPENSE_CATEGORY);
+    throw new ForbiddenException(
+      'Bạn không có quyền thực hiện hành động này (entity.room:view)',
+    );
   }
 
   @Post('categories')
-  @RequirePermission('entity.permission', 'create')
-  createCategory(@Body() dto: CreateCategoryDto) {
+  async createCategory(
+    @Req() req: RequestWithUser,
+    @Body() dto: CreateCategoryDto,
+  ) {
+    await this.assertCategoryAccess(req.user, [dto.type || 'guest'], 'create');
     return this.settingsService.createCategory(dto);
   }
 
   @Patch('categories/:id')
-  @RequirePermission('entity.permission', 'update')
-  updateCategory(
+  async updateCategory(
+    @Req() req: RequestWithUser,
     @Param('id') id: string,
     @Body() dto: UpdateCategoryDto,
     @Query('propertyId') queryPropertyId?: string,
     @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updateCategory(id, dto, queryPropertyId || bodyPropertyId);
+    const propertyId = queryPropertyId || bodyPropertyId;
+    const currentType = await this.settingsService.getCategoryType(
+      id,
+      propertyId,
+    );
+    // Moving a category to another type needs the rights of both
+    await this.assertCategoryAccess(
+      req.user,
+      [currentType, dto.type],
+      'update',
+    );
+    return this.settingsService.updateCategory(id, dto, propertyId);
   }
 
   @Delete('categories/:id')
-  @RequirePermission('entity.permission', 'delete')
-  removeCategory(
+  async removeCategory(
+    @Req() req: RequestWithUser,
     @Param('id') id: string,
     @Query('propertyId') propertyId?: string,
   ) {
+    const currentType = await this.settingsService.getCategoryType(
+      id,
+      propertyId,
+    );
+    await this.assertCategoryAccess(req.user, [currentType], 'delete');
     return this.settingsService.removeCategory(id, propertyId);
   }
 
   @Get('print-templates')
-  @RequirePermission('entity.permission', 'view')
+  @RequirePermission('entity.invoice', 'view')
   getPrintTemplates(
     @Query('propertyId') propertyId: string,
     @Query('type') type?: string,
@@ -90,7 +174,7 @@ export class SettingsController {
   }
 
   @Get('print-templates/type/:type')
-  @RequirePermission('entity.permission', 'view')
+  @RequirePermission('entity.invoice', 'view')
   getPrintTemplateByType(
     @Param('type') type: string,
     @Query('propertyId') propertyId: string,
@@ -99,6 +183,7 @@ export class SettingsController {
   }
 
   @Post('print-templates')
+  // Templates carry the bank / transfer details printed on receipts: settings admins only
   @RequirePermission('entity.permission', 'create')
   upsertPrintTemplate(@Body() dto: CreatePrintTemplateDto) {
     return this.settingsService.upsertPrintTemplate(dto);
@@ -112,11 +197,15 @@ export class SettingsController {
     @Query('propertyId') queryPropertyId?: string,
     @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updatePrintTemplate(id, dto, queryPropertyId || bodyPropertyId);
+    return this.settingsService.updatePrintTemplate(
+      id,
+      dto,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 
   @Delete('print-templates/:id')
-  @RequirePermission('entity.permission', 'delete')
+  @RequirePermission('entity.invoice', 'delete')
   removePrintTemplate(
     @Param('id') id: string,
     @Query('propertyId') propertyId?: string,
@@ -126,30 +215,34 @@ export class SettingsController {
 
   // ===== PAYMENT METHODS =====
   @Get('payment-methods')
-  @RequirePermission('entity.permission', 'view')
+  @RequirePermission('entity.finance', 'view')
   getPaymentMethods(@Query('propertyId') propertyId: string) {
     return this.settingsService.getPaymentMethods(propertyId);
   }
 
   @Post('payment-methods')
-  @RequirePermission('entity.permission', 'create')
+  @RequirePermission('entity.finance', 'create')
   createPaymentMethod(@Body() dto: CreatePaymentMethodDto) {
     return this.settingsService.createPaymentMethod(dto);
   }
 
   @Patch('payment-methods/:id')
-  @RequirePermission('entity.permission', 'update')
+  @RequirePermission('entity.finance', 'update')
   updatePaymentMethod(
     @Param('id') id: string,
     @Body() dto: UpdatePaymentMethodDto,
     @Query('propertyId') queryPropertyId?: string,
     @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updatePaymentMethod(id, dto, queryPropertyId || bodyPropertyId);
+    return this.settingsService.updatePaymentMethod(
+      id,
+      dto,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 
   @Delete('payment-methods/:id')
-  @RequirePermission('entity.permission', 'delete')
+  @RequirePermission('entity.finance', 'delete')
   removePaymentMethod(
     @Param('id') id: string,
     @Query('propertyId') propertyId?: string,
@@ -159,30 +252,34 @@ export class SettingsController {
 
   // ===== BANK ACCOUNTS =====
   @Get('bank-accounts')
-  @RequirePermission('entity.permission', 'view')
+  @RequirePermission('entity.finance', 'view')
   getBankAccounts(@Query('propertyId') propertyId: string) {
     return this.settingsService.getBankAccounts(propertyId);
   }
 
   @Post('bank-accounts')
-  @RequirePermission('entity.permission', 'create')
+  @RequirePermission('entity.finance', 'create')
   createBankAccount(@Body() dto: CreateBankAccountDto) {
     return this.settingsService.createBankAccount(dto);
   }
 
   @Patch('bank-accounts/:id')
-  @RequirePermission('entity.permission', 'update')
+  @RequirePermission('entity.finance', 'update')
   updateBankAccount(
     @Param('id') id: string,
     @Body() dto: UpdateBankAccountDto,
     @Query('propertyId') queryPropertyId?: string,
     @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updateBankAccount(id, dto, queryPropertyId || bodyPropertyId);
+    return this.settingsService.updateBankAccount(
+      id,
+      dto,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 
   @Delete('bank-accounts/:id')
-  @RequirePermission('entity.permission', 'delete')
+  @RequirePermission('entity.finance', 'delete')
   removeBankAccount(
     @Param('id') id: string,
     @Query('propertyId') propertyId?: string,
@@ -192,30 +289,35 @@ export class SettingsController {
 
   // ===== BOOKING SOURCES =====
   @Get('sources')
-  @RequirePermission('entity.permission', 'view')
+  @RequirePermission('entity.booking', 'view')
   getBookingSources(@Query('propertyId') propertyId: string) {
     return this.settingsService.getBookingSources(propertyId);
   }
 
   @Post('sources')
-  @RequirePermission('entity.permission', 'create')
+  // Front desk reads the sources; editing the list is a manager decision
+  @RequirePermission('entity.booking', 'manage')
   createBookingSource(@Body() dto: CreateBookingSourceDto) {
     return this.settingsService.createBookingSource(dto);
   }
 
   @Patch('sources/:id')
-  @RequirePermission('entity.permission', 'update')
+  @RequirePermission('entity.booking', 'manage')
   updateBookingSource(
     @Param('id') id: string,
     @Body() dto: UpdateBookingSourceDto,
     @Query('propertyId') queryPropertyId?: string,
     @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updateBookingSource(id, dto, queryPropertyId || bodyPropertyId);
+    return this.settingsService.updateBookingSource(
+      id,
+      dto,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 
   @Delete('sources/:id')
-  @RequirePermission('entity.permission', 'delete')
+  @RequirePermission('entity.booking', 'delete')
   removeBookingSource(
     @Param('id') id: string,
     @Query('propertyId') propertyId?: string,
@@ -225,30 +327,34 @@ export class SettingsController {
 
   // ===== LABELS =====
   @Get('labels')
-  @RequirePermission('entity.permission', 'view')
+  @RequirePermission('entity.room', 'view')
   getLabels(@Query('propertyId') propertyId: string) {
     return this.settingsService.getLabels(propertyId);
   }
 
   @Post('labels')
-  @RequirePermission('entity.permission', 'create')
+  @RequirePermission('entity.room', 'create')
   createLabel(@Body() dto: CreateLabelDto) {
     return this.settingsService.createLabel(dto);
   }
 
   @Patch('labels/:id')
-  @RequirePermission('entity.permission', 'update')
+  @RequirePermission('entity.room', 'update')
   updateLabel(
     @Param('id') id: string,
     @Body() dto: UpdateLabelDto,
     @Query('propertyId') queryPropertyId?: string,
     @Body('propertyId') bodyPropertyId?: string,
   ) {
-    return this.settingsService.updateLabel(id, dto, queryPropertyId || bodyPropertyId);
+    return this.settingsService.updateLabel(
+      id,
+      dto,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 
   @Delete('labels/:id')
-  @RequirePermission('entity.permission', 'delete')
+  @RequirePermission('entity.room', 'delete')
   removeLabel(
     @Param('id') id: string,
     @Query('propertyId') propertyId?: string,

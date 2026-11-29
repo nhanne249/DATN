@@ -10,12 +10,18 @@ export const LOCK_REASON = {
   PROPERTY_DELETED: 'property_deleted',
 } as const;
 
-/** Columns to write when locking an account: also revokes the stored refresh token. */
+/** Columns that end every existing session: no refresh token, older access tokens rejected. */
+export const revokedSessionsState = () => ({
+  hashedRefreshToken: null,
+  sessionsValidAfter: new Date(),
+});
+
+/** Columns to write when locking an account: also ends its existing sessions. */
 export const lockedState = (reason: string) => ({
   isLocked: true,
   lockReason: reason,
   lockedAt: new Date(),
-  hashedRefreshToken: null,
+  ...revokedSessionsState(),
 });
 
 export const unlockedState = () => ({

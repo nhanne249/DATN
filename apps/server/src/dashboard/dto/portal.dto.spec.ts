@@ -1,6 +1,11 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { ApplyDynamicPricingDto, UpdateAccountProfileDto } from './portal.dto';
+import {
+  ApplyDynamicPricingDto,
+  UpdateAccountProfileDto,
+  UpdateEInvoiceDto,
+  UpdateRecurringExpenseDto,
+} from './portal.dto';
 import { CreateInventoryTransactionDto } from '../../inventory/dto/inventory.dto';
 import { InventoryTransactionType } from '../../inventory/entities/inventory-transaction.entity';
 
@@ -53,5 +58,36 @@ describe('request DTO validation', () => {
         quantity: 0,
       }),
     ).toEqual([]);
+  });
+
+  it('validates UpdateRecurringExpenseDto and UpdateEInvoiceDto', async () => {
+    expect(
+      await errorsOf(UpdateRecurringExpenseDto, {
+        propertyId,
+        isActive: false,
+        amount: 100000,
+        interval: 'monthly',
+      }),
+    ).toEqual([]);
+    expect(
+      await errorsOf(UpdateRecurringExpenseDto, {
+        propertyId,
+        amount: -5,
+        interval: 'hourly',
+      }),
+    ).toEqual(['amount', 'interval']);
+
+    expect(
+      await errorsOf(UpdateEInvoiceDto, {
+        propertyId,
+        status: 'Issued',
+      }),
+    ).toEqual([]);
+    expect(
+      await errorsOf(UpdateEInvoiceDto, {
+        propertyId,
+        status: 'InvalidStatus',
+      }),
+    ).toContain('status');
   });
 });

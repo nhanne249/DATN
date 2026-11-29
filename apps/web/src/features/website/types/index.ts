@@ -1,13 +1,16 @@
 export interface Promotion {
   title: string;
   description?: string;
-  discount?: string;
+  discount?: string | number;
   validUntil?: string;
 }
 
 export interface WebsiteConfig {
   id: string;
   propertyId: string;
+  domain?: string;
+  theme?: string;
+  isActive?: boolean;
   slug: string;
   isPublished: boolean;
   hotelName: string;

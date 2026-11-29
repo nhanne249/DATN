@@ -132,7 +132,14 @@ export const useOtaMutation = () => {
       queryClient.invalidateQueries({ queryKey: ['bookings'] });
       queryClient.invalidateQueries({ queryKey: ['ota-logs', channelId] });
       queryClient.invalidateQueries({ queryKey: ['ota-channels'] });
-      toast.success(`Đồng bộ xong: ${data.created} mới, ${data.updated} cập nhật, ${data.ignored} bỏ qua`);
+      const summary = `${data.created} mới, ${data.updated} cập nhật, ${data.ignored} bỏ qua`;
+      if (!data.success) {
+        toast.error(`Không nhập được đơn nào: ${data.failed}/${data.total} đơn lỗi — xem Lịch sử đồng bộ`);
+      } else if (data.failed > 0) {
+        toast.warning(`Đồng bộ xong: ${summary}, ${data.failed} lỗi — xem Lịch sử đồng bộ`);
+      } else {
+        toast.success(`Đồng bộ xong: ${summary}`);
+      }
     },
     onError: (error: any) => {
       toast.error(error.message || 'Không thể pull reservations từ Channex');

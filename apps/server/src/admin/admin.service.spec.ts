@@ -75,7 +75,9 @@ describe('AdminService', () => {
 
   describe('approveProperty', () => {
     it('should set status to active and unlock the pending registrant', async () => {
-      propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'pending' }));
+      propertyRepo.findOne.mockResolvedValue(
+        mockProperty({ status: 'pending' }),
+      );
       propertyRepo.save.mockResolvedValue(mockProperty({ status: 'active' }));
       userRepo.update.mockResolvedValue({} as any);
 
@@ -85,26 +87,37 @@ describe('AdminService', () => {
       expect(propertyRepo.save).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'active' }),
       );
-      expect(userRepo.update).toHaveBeenCalledWith({ propertyId: 'prop-1' }, UNLOCKED);
+      expect(userRepo.update).toHaveBeenCalledWith(
+        { propertyId: 'prop-1' },
+        UNLOCKED,
+      );
     });
 
     it('should refuse to approve a property that is not pending', async () => {
-      propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'suspended' }));
+      propertyRepo.findOne.mockResolvedValue(
+        mockProperty({ status: 'suspended' }),
+      );
 
-      await expect(service.approveProperty('prop-1')).rejects.toThrow('Only pending properties');
+      await expect(service.approveProperty('prop-1')).rejects.toThrow(
+        'Chỉ có thể duyệt khách sạn đang chờ duyệt',
+      );
       expect(userRepo.update).not.toHaveBeenCalled();
     });
 
     it('should throw if property not found', async () => {
       propertyRepo.findOne.mockResolvedValue(null);
 
-      await expect(service.approveProperty('nonexistent')).rejects.toThrow('Property not found');
+      await expect(service.approveProperty('nonexistent')).rejects.toThrow(
+        'Không tìm thấy khách sạn',
+      );
     });
   });
 
   describe('restoreProperty', () => {
     it('should set status to active and only unlock users locked by the property status', async () => {
-      propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'suspended' }));
+      propertyRepo.findOne.mockResolvedValue(
+        mockProperty({ status: 'suspended' }),
+      );
       propertyRepo.save.mockResolvedValue(mockProperty({ status: 'active' }));
       userRepo.update.mockResolvedValue({} as any);
 
@@ -119,7 +132,11 @@ describe('AdminService', () => {
         {
           propertyId: 'prop-1',
           isLocked: true,
-          lockReason: In(['property_suspended', 'property_rejected', 'pending_approval']),
+          lockReason: In([
+            'property_suspended',
+            'property_rejected',
+            'pending_approval',
+          ]),
         },
         UNLOCKED,
       );
@@ -128,14 +145,20 @@ describe('AdminService', () => {
     it('should throw if property not found', async () => {
       propertyRepo.findOne.mockResolvedValue(null);
 
-      await expect(service.restoreProperty('nonexistent')).rejects.toThrow('Property not found');
+      await expect(service.restoreProperty('nonexistent')).rejects.toThrow(
+        'Không tìm thấy khách sạn',
+      );
     });
   });
 
   describe('suspendProperty', () => {
     it('should set status to suspended, revoke sessions and lock users not already locked', async () => {
-      propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'active' }));
-      propertyRepo.save.mockResolvedValue(mockProperty({ status: 'suspended' }));
+      propertyRepo.findOne.mockResolvedValue(
+        mockProperty({ status: 'active' }),
+      );
+      propertyRepo.save.mockResolvedValue(
+        mockProperty({ status: 'suspended' }),
+      );
       userRepo.update.mockResolvedValue({} as any);
 
       const result = await service.suspendProperty('prop-1');
@@ -158,7 +181,9 @@ describe('AdminService', () => {
 
   describe('rejectProperty', () => {
     it('should set status to rejected and lock users with the rejection reason', async () => {
-      propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'pending' }));
+      propertyRepo.findOne.mockResolvedValue(
+        mockProperty({ status: 'pending' }),
+      );
       propertyRepo.save.mockResolvedValue(mockProperty({ status: 'rejected' }));
       userRepo.update.mockResolvedValue({} as any);
 
@@ -171,7 +196,10 @@ describe('AdminService', () => {
       );
       expect(userRepo.update).toHaveBeenCalledWith(
         { propertyId: 'prop-1', isLocked: false },
-        expect.objectContaining({ isLocked: true, lockReason: 'property_rejected' }),
+        expect.objectContaining({
+          isLocked: true,
+          lockReason: 'property_rejected',
+        }),
       );
     });
   });
@@ -186,18 +214,28 @@ describe('AdminService', () => {
       expect(result).toEqual({ isLocked: true });
       expect(userRepo.update).toHaveBeenCalledWith(
         'user-1',
-        expect.objectContaining({ isLocked: true, lockReason: 'admin', hashedRefreshToken: null }),
+        expect.objectContaining({
+          isLocked: true,
+          lockReason: 'admin',
+          hashedRefreshToken: null,
+        }),
       );
     });
 
     it('should reset failCount, lockedAt and the temporary lock when unlocking', async () => {
-      userRepo.findOne.mockResolvedValue(mockUser({ isLocked: true, failCount: 5 }));
-      userRepo.save.mockResolvedValue(mockUser({ isLocked: false, failCount: 0 }));
+      userRepo.findOne.mockResolvedValue(
+        mockUser({ isLocked: true, failCount: 5 }),
+      );
+      userRepo.save.mockResolvedValue(
+        mockUser({ isLocked: false, failCount: 0 }),
+      );
 
       const result = await service.toggleUserLock('user-1', 'admin-1');
 
       expect(result).toEqual({ isLocked: false });
-      expect(userRepo.save).toHaveBeenCalledWith(expect.objectContaining(UNLOCKED));
+      expect(userRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining(UNLOCKED),
+      );
     });
 
     it('should clear the temporary (failed-login) lock of an admin account', async () => {
@@ -214,7 +252,9 @@ describe('AdminService', () => {
       const result = await service.toggleUserLock('admin-2', 'admin-1');
 
       expect(result).toEqual({ isLocked: false });
-      expect(userRepo.save).toHaveBeenCalledWith(expect.objectContaining({ lockedUntil: null }));
+      expect(userRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ lockedUntil: null }),
+      );
     });
 
     it('should REJECT locking another admin', async () => {
@@ -222,9 +262,9 @@ describe('AdminService', () => {
         mockUser({ id: 'admin-2', role: ROLE.ADMIN, isLocked: false }),
       );
 
-      await expect(service.toggleUserLock('admin-2', 'admin-1')).rejects.toThrow(
-        'Cannot lock/unlock admin accounts',
-      );
+      await expect(
+        service.toggleUserLock('admin-2', 'admin-1'),
+      ).rejects.toThrow('Không thể khoá tài khoản admin');
       expect(userRepo.update).not.toHaveBeenCalled();
     });
 
@@ -234,31 +274,37 @@ describe('AdminService', () => {
       );
       userRepo.save.mockImplementation(async (u) => u as User);
 
-      await expect(service.toggleUserLock('admin-2', 'admin-1')).resolves.toEqual({
+      await expect(
+        service.toggleUserLock('admin-2', 'admin-1'),
+      ).resolves.toEqual({
         isLocked: false,
       });
     });
 
     it('should REJECT toggling oneself', async () => {
-      userRepo.findOne.mockResolvedValue(mockUser({ id: 'admin-1', role: ROLE.ADMIN }));
-
-      await expect(service.toggleUserLock('admin-1', 'admin-1')).rejects.toThrow(
-        'Cannot lock/unlock your own account',
+      userRepo.findOne.mockResolvedValue(
+        mockUser({ id: 'admin-1', role: ROLE.ADMIN }),
       );
+
+      await expect(
+        service.toggleUserLock('admin-1', 'admin-1'),
+      ).rejects.toThrow('Không thể khoá/mở khoá tài khoản của chính bạn');
     });
 
     it('should throw if user not found', async () => {
       userRepo.findOne.mockResolvedValue(null);
 
-      await expect(service.toggleUserLock('nonexistent', 'admin-1')).rejects.toThrow(
-        'User not found',
-      );
+      await expect(
+        service.toggleUserLock('nonexistent', 'admin-1'),
+      ).rejects.toThrow('Không tìm thấy user');
     });
   });
 
   describe('deleteProperty', () => {
     it('should lock users, revoke their sessions and delete the property', async () => {
-      propertyRepo.findOne.mockResolvedValue(mockProperty({ status: 'active' }));
+      propertyRepo.findOne.mockResolvedValue(
+        mockProperty({ status: 'active' }),
+      );
       propertyRepo.delete.mockResolvedValue({} as any);
       userRepo.update.mockResolvedValue({} as any);
 
@@ -280,7 +326,9 @@ describe('AdminService', () => {
     it('should throw if property not found', async () => {
       propertyRepo.findOne.mockResolvedValue(null);
 
-      await expect(service.deleteProperty('nonexistent')).rejects.toThrow('Property not found');
+      await expect(service.deleteProperty('nonexistent')).rejects.toThrow(
+        'Không tìm thấy khách sạn',
+      );
       expect(propertyRepo.delete).not.toHaveBeenCalled();
     });
   });
@@ -288,11 +336,11 @@ describe('AdminService', () => {
   describe('getPropertyStats', () => {
     it('should return counts for all statuses', async () => {
       propertyRepo.count
-        .mockResolvedValueOnce(10)  // total
-        .mockResolvedValueOnce(3)   // pending
-        .mockResolvedValueOnce(5)   // active
-        .mockResolvedValueOnce(1)   // suspended
-        .mockResolvedValueOnce(1);  // rejected
+        .mockResolvedValueOnce(10) // total
+        .mockResolvedValueOnce(3) // pending
+        .mockResolvedValueOnce(5) // active
+        .mockResolvedValueOnce(1) // suspended
+        .mockResolvedValueOnce(1); // rejected
 
       const result = await service.getPropertyStats();
 

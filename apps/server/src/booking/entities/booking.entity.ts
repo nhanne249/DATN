@@ -17,6 +17,16 @@ import { Payment } from './payment.entity';
 import { ServiceUsage } from './service-usage.entity';
 import { Task } from '../../task/entities/task.entity';
 
+/**
+ * A room that was sold (e.g. by an OTA) but could not be placed in a physical room yet. Its nightly
+ * price still counts in the room charge until staff assign a room for it.
+ */
+export interface UnassignedRoom {
+  roomTypeId?: string;
+  label: string;
+  nightly: number;
+}
+
 export enum BookingStatus {
   PENDING = 'PENDING',
   CONFIRMED = 'CONFIRMED',
@@ -79,6 +89,13 @@ export class Booking {
   @ApiProperty({ default: 0 })
   @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
   remainingAmount: number;
+
+  @ApiProperty({
+    description: 'Rooms sold but not placed yet (OTA overbooking)',
+    default: [],
+  })
+  @Column({ type: 'jsonb', default: [] })
+  unassignedRooms: UnassignedRoom[];
 
   @ApiProperty({ required: false })
   @Column({ type: 'text', nullable: true })

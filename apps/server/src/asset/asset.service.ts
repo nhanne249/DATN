@@ -1,6 +1,10 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, FindOptionsWhere, In, Repository } from 'typeorm';
 import { AssetSchema } from './entities/asset-schema.entity';
 import { RoomAsset } from './entities/room-asset.entity';
 import { CreateAssetSchemaDto } from './dto/create-asset-schema.dto';
@@ -30,7 +34,9 @@ export class AssetService {
   }
 
   async findOneSchema(id: string, propertyId?: string): Promise<AssetSchema> {
-    const schema = await this.schemaRepo.findOne({ where: scoped(id, propertyId) });
+    const schema = await this.schemaRepo.findOne({
+      where: scoped(id, propertyId),
+    });
     if (!schema) throw new NotFoundException('Asset schema not found');
     return schema;
   }
@@ -61,7 +67,7 @@ export class AssetService {
     roomId?: string,
     propertyId?: string,
   ): Promise<RoomAsset[]> {
-    const where: any = {};
+    const where: FindOptionsWhere<RoomAsset> = {};
     if (roomId) where.roomId = roomId;
     if (propertyId) where.propertyId = propertyId;
 
@@ -81,7 +87,28 @@ export class AssetService {
     return asset;
   }
 
+  /** Every schema id must be one of `propertyId`'s schemas (no borrowing another hotel's). */
+  private async assertSchemasInProperty(
+    manager: EntityManager,
+    schemaIds: string[],
+    propertyId: string,
+  ): Promise<void> {
+    const unique = [...new Set(schemaIds)];
+    if (unique.length === 0) return;
+    const found = await manager.count(AssetSchema, {
+      where: { id: In(unique), propertyId },
+    });
+    if (found !== unique.length) {
+      throw new BadRequestException('Asset schema not found in this property');
+    }
+  }
+
   async createRoomAsset(dto: CreateRoomAssetDto): Promise<RoomAsset> {
+    await this.assertSchemasInProperty(
+      this.roomAssetRepo.manager,
+      [dto.schemaId],
+      dto.propertyId,
+    );
     const asset = this.roomAssetRepo.create(dto);
     return this.roomAssetRepo.save(asset);
   }
@@ -92,7 +119,16 @@ export class AssetService {
     propertyId?: string,
   ): Promise<RoomAsset> {
     const asset = await this.findOneRoomAsset(id, propertyId);
+    if (dto.schemaId !== undefined || dto.propertyId !== undefined) {
+      await this.assertSchemasInProperty(
+        this.roomAssetRepo.manager,
+        [dto.schemaId ?? asset.schemaId],
+        dto.propertyId ?? asset.propertyId,
+      );
+    }
     Object.assign(asset, dto);
+    // The loaded relation would win over a schemaId change on save()
+    if (dto.schemaId !== undefined) delete (asset as Partial<RoomAsset>).schema;
     return this.roomAssetRepo.save(asset);
   }
 
@@ -106,14 +142,19 @@ export class AssetService {
     propertyId: string,
     assets: CreateRoomAssetDto[],
   ): Promise<RoomAsset[]> {
-    // Remove existing assets for this room
-    await this.roomAssetRepo.delete({ roomId });
-
-    // Insert new assets
-    const created = assets.map((dto) =>
-      this.roomAssetRepo.create({ ...dto, roomId, propertyId }),
-    );
-    return this.roomAssetRepo.save(created);
+    // Validate first and replace atomically: a bad schema id must not leave the room with no assets
+    return this.roomAssetRepo.manager.transaction(async (manager) => {
+      await this.assertSchemasInProperty(
+        manager,
+        assets.map((dto) => dto.schemaId),
+        propertyId,
+      );
+      await manager.delete(RoomAsset, { roomId, propertyId });
+      const created = assets.map((dto) =>
+        manager.create(RoomAsset, { ...dto, roomId, propertyId }),
+      );
+      return manager.save(RoomAsset, created);
+    });
   }
 
   // ── Public: get assets grouped by room type ───────────────────────────────

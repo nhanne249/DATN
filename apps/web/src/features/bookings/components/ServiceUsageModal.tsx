@@ -17,8 +17,19 @@ interface ServiceUsageModalProps {
 }
 
 export function ServiceUsageModal({ isOpen, onClose, booking, propertyId }: ServiceUsageModalProps) {
+  return (
+    <Dialog open={isOpen} onOpenChange={onClose}>
+      <DialogContent className="bg-white border-gray-200 text-gray-900 sm:max-w-[450px]">
+        {/* Mounted only while open, so every opening starts from an empty form */}
+        <ServiceUsageForm booking={booking} propertyId={propertyId} onClose={onClose} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ServiceUsageForm({ onClose, booking, propertyId }: Omit<ServiceUsageModalProps, 'isOpen'>) {
   const { addServiceUsage } = useBookingMutation();
-  const { data: servicesData } = useServices(isOpen ? propertyId : '');
+  const { data: servicesData } = useServices(propertyId);
   // decimals may arrive as strings — coerce prices once here
   const availableServices = useMemo(
     () =>
@@ -52,11 +63,11 @@ export function ServiceUsageModal({ isOpen, onClose, booking, propertyId }: Serv
       const s = availableServices.find(x => x.id === serviceForm.serviceId);
       await addServiceUsage({
         bookingId: booking.id,
+        // by id: service names are not unique
         data: {
-          serviceName: s?.name || '',
+          serviceId: serviceForm.serviceId,
           quantity: serviceForm.quantity,
           priceAtBooking: toNumber(s?.price),
-          notes: ''
         }
       });
       onClose();
@@ -66,8 +77,7 @@ export function ServiceUsageModal({ isOpen, onClose, booking, propertyId }: Serv
   };
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="bg-white border-gray-200 text-gray-900 sm:max-w-[450px]">
+    <>
         <DialogHeader>
           <DialogTitle>Thêm Dịch vụ / Phụ thu</DialogTitle>
         </DialogHeader>
@@ -126,7 +136,6 @@ export function ServiceUsageModal({ isOpen, onClose, booking, propertyId }: Serv
             Lưu Dịch Vụ
           </Button>
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    </>
   );
 }

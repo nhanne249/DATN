@@ -1,14 +1,17 @@
 'use client';
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
+import {
+    Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select';
 import { toast } from 'sonner';
-import { Plus, RefreshCw, ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
+import { Plus, RefreshCw, ChevronDown, ChevronUp, Trash2, XCircle } from 'lucide-react';
 import { useAuthStore } from '@/store/use-auth-store';
 import axiosInstance from '@/lib/axios';
 import { sumBy, toNumber } from '@/lib/format';
@@ -39,13 +42,20 @@ const NEXT_STATUS: Record<string, string> = {
 export default function LaundryPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || '';
+    const queryClient = useQueryClient();
 
     const [filterStatus, setFilterStatus] = useState('');
     const [expandedId, setExpandedId] = useState<string | null>(null);
 
     // Create dialog
     const [createOpen, setCreateOpen] = useState(false);
-    const [form, setForm] = useState({ guestName: '', roomNumber: '', notes: '' });
+    const [form, setForm] = useState({
+        bookingRoomId: '',
+        roomId: '',
+        guestName: '',
+        roomNumber: '',
+        notes: '',
+    });
     const [orderItems, setOrderItems] = useState([{ description: '', quantity: '1', pricePerUnit: '0', notes: '' }]);
 
     const { data: orders = [], isLoading: loading, refetch } = useQuery({
@@ -64,7 +74,65 @@ export default function LaundryPage() {
         },
         enabled: !!propertyId,
     });
+
+    const { data: bookings = [] } = useQuery({
+        queryKey: ['bookings', propertyId, 'laundry'],
+        queryFn: async () => {
+            const res = await axiosInstance.get('/bookings', { params: { propertyId } });
+            const data: unknown = res.data;
+            return (Array.isArray(data) ? data : (data as { data?: unknown[] } | null)?.data || []) as any[];
+        },
+        enabled: !!propertyId,
+    });
+
+    const checkedInBookingRooms = useMemo(() => {
+        const list: Array<{
+            id: string;
+            roomId: string;
+            roomNumber: string;
+            guestName: string;
+            bookingCode: string;
+        }> = [];
+        for (const b of bookings) {
+            if (b?.status !== 'CHECKED_IN') continue;
+            const bRooms = b.rooms || b.bookingRooms || [];
+            for (const br of bRooms) {
+                if (!br?.id || !br?.roomId) continue;
+                list.push({
+                    id: br.id,
+                    roomId: br.roomId,
+                    roomNumber: br.room?.roomNumber || '?',
+                    guestName: b.guest?.name || 'Khách',
+                    bookingCode: b.bookingCode || b.code || '',
+                });
+            }
+        }
+        return list;
+    }, [bookings]);
+
     const fetchOrders = () => { void refetch(); };
+
+    const handleBookingSelect = (value: string) => {
+        if (value === 'walkin') {
+            setForm((f) => ({
+                ...f,
+                bookingRoomId: '',
+                roomId: '',
+                roomNumber: '',
+                guestName: '',
+            }));
+            return;
+        }
+        const selected = checkedInBookingRooms.find((br) => br.id === value);
+        if (!selected) return;
+        setForm((f) => ({
+            ...f,
+            bookingRoomId: selected.id,
+            roomId: selected.roomId,
+            roomNumber: selected.roomNumber,
+            guestName: selected.guestName,
+        }));
+    };
 
     const createOrder = async () => {
         if (!form.guestName) { toast.error('Nhập tên khách'); return; }
@@ -72,6 +140,8 @@ export default function LaundryPage() {
         try {
             await axiosInstance.post('/laundry', {
                 propertyId,
+                bookingRoomId: form.bookingRoomId || undefined,
+                roomId: form.roomId || undefined,
                 guestName: form.guestName,
                 roomNumber: form.roomNumber || undefined,
                 notes: form.notes || undefined,
@@ -83,19 +153,32 @@ export default function LaundryPage() {
                 })),
             });
             toast.success('Đã tạo đơn giặt ủi');
+            if (form.bookingRoomId) {
+                queryClient.invalidateQueries({ queryKey: ['bookings'] });
+            }
             setCreateOpen(false);
-            setForm({ guestName: '', roomNumber: '', notes: '' });
+            setForm({ bookingRoomId: '', roomId: '', guestName: '', roomNumber: '', notes: '' });
             setOrderItems([{ description: '', quantity: '1', pricePerUnit: '0', notes: '' }]);
             fetchOrders();
-        } catch { toast.error('Tạo đơn thất bại'); }
+        } catch (err: any) {
+            toast.error(err?.response?.data?.message || 'Tạo đơn thất bại');
+        }
     };
 
     const updateStatus = async (id: string, status: string) => {
         try {
             await axiosInstance.patch(`/laundry/${id}/status`, { status });
             toast.success(`Đã cập nhật: ${STATUS_LABELS[status]}`);
+            if (status === 'CANCELLED') {
+                queryClient.invalidateQueries({ queryKey: ['bookings'] });
+            }
             fetchOrders();
         } catch { toast.error('Cập nhật thất bại'); }
+    };
+
+    const cancelOrder = async (id: string) => {
+        if (!confirm('Huỷ đơn giặt ủi này?')) return;
+        await updateStatus(id, 'CANCELLED');
     };
 
     const deleteOrder = async (id: string) => {
@@ -174,6 +257,17 @@ export default function LaundryPage() {
                                                 → {STATUS_LABELS[NEXT_STATUS[order.status]]}
                                             </Button>
                                         )}
+                                        {(order.status === 'PENDING' || order.status === 'PROCESSING' || order.status === 'WASHING') && (
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                className="text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700"
+                                                onClick={() => cancelOrder(order.id)}
+                                            >
+                                                <XCircle size={14} className="mr-1" />
+                                                Huỷ đơn
+                                            </Button>
+                                        )}
                                         {order.status === 'PENDING' && (
                                             <Button size="icon" variant="ghost" className="text-red-500 h-8 w-8" onClick={() => deleteOrder(order.id)}>
                                                 <Trash2 size={14} />
@@ -221,6 +315,22 @@ export default function LaundryPage() {
                         <DialogTitle>Tạo đơn giặt ủi</DialogTitle>
                     </DialogHeader>
                     <div className="space-y-4 py-2">
+                        <div>
+                            <label className="text-sm font-medium">Booking / Phòng đang ở (tuỳ chọn)</label>
+                            <Select value={form.bookingRoomId || 'walkin'} onValueChange={handleBookingSelect}>
+                                <SelectTrigger className="mt-1">
+                                    <SelectValue placeholder="Chọn booking hoặc Khách lẻ" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="walkin">Khách lẻ (không gắn booking)</SelectItem>
+                                    {checkedInBookingRooms.map((br) => (
+                                        <SelectItem key={br.id} value={br.id}>
+                                            Phòng {br.roomNumber} — {br.guestName}{br.bookingCode ? ` (${br.bookingCode})` : ''}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </div>
                         <div className="grid grid-cols-2 gap-3">
                             <div>
                                 <label className="text-sm font-medium">Tên khách *</label>
@@ -228,7 +338,12 @@ export default function LaundryPage() {
                             </div>
                             <div>
                                 <label className="text-sm font-medium">Số phòng</label>
-                                <Input className="mt-1" value={form.roomNumber} onChange={e => setForm(f => ({ ...f, roomNumber: e.target.value }))} />
+                                <Input
+                                    className="mt-1"
+                                    value={form.roomNumber}
+                                    onChange={e => setForm(f => ({ ...f, roomNumber: e.target.value }))}
+                                    disabled={!!form.bookingRoomId}
+                                />
                             </div>
                         </div>
                         <div>

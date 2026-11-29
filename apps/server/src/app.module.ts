@@ -22,7 +22,6 @@ import { LaundryModule } from './laundry/laundry.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { EventsModule } from './events/events.module';
 
-import { join } from 'path';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { OtaModule } from './ota/ota.module';
 import { SettingsModule } from './settings/settings.module';
@@ -69,10 +68,7 @@ import { VehicleRental } from './rental/entities/vehicle-rental.entity';
 import { WebsiteConfig } from './website/entities/website-config.entity';
 import { PrintTemplate } from './settings/entities/print-template.entity';
 import * as fs from 'fs';
-import { tmpdir } from 'os';
-
-const UPLOAD_ROOT =
-  process.env.UPLOAD_DIR || join(tmpdir(), 'hotel-management-uploads');
+import { resolveUploadRoot } from './media/upload-root';
 
 export const resolveTypeOrmSslConfig = (config: ConfigService) => {
   const sslEnabled = config.get<string>('DB_SSL') === 'true' || config.get<string>('DB_SSL') === '1';
@@ -94,18 +90,24 @@ export const resolveTypeOrmSslConfig = (config: ConfigService) => {
 @Module({
   imports: [
     ScheduleModule.forRoot(),
-    ServeStaticModule.forRoot({
-      rootPath: UPLOAD_ROOT,
-      serveRoot: '/api/uploads',
-      serveStaticOptions: {
-        // Uploads share the API origin: never let a served file be sniffed or run as a page
-        setHeaders: (res) => {
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; sandbox");
-        },
-      },
-    }),
     ConfigModule.forRoot({ isGlobal: true }),
+    // Async so UPLOAD_DIR from .env is visible: MediaService writes to the same folder
+    ServeStaticModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => [
+        {
+          rootPath: resolveUploadRoot(config.get<string>('UPLOAD_DIR')),
+          serveRoot: '/api/uploads',
+          serveStaticOptions: {
+            // Uploads share the API origin: never let a served file be sniffed or run as a page
+            setHeaders: (res: { setHeader: (name: string, value: string) => void }) => {
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; sandbox");
+            },
+          },
+        },
+      ],
+    }),
     CacheModule.register({ isGlobal: true, ttl: 60000, max: 500 }),
     // Not applied globally — sensitive routes opt in with @UseGuards(ThrottlerGuard) + @Throttle()
     ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 60 }]),

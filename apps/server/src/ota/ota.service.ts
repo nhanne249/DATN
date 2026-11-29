@@ -8,7 +8,16 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { DataSource, EntityManager, In, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  LessThan,
+  MoreThan,
+  Not,
+  Raw,
+  Repository,
+} from 'typeorm';
 import { OtaChannel } from './entities/ota-channel.entity';
 import { OtaMapping } from './entities/ota-mapping.entity';
 import { SyncLog, SyncDirection, SyncStatus } from './entities/sync-log.entity';
@@ -27,7 +36,11 @@ import { RoomType } from '../room/entities/room-type.entity';
 import { Room } from '../room/entities/room.entity';
 import { Guest } from '../guest/entities/guest.entity';
 import { Property } from '../property/entities/property.entity';
-import { Booking, BookingStatus } from '../booking/entities/booking.entity';
+import {
+  Booking,
+  BookingStatus,
+  UnassignedRoom,
+} from '../booking/entities/booking.entity';
 import { BookingRoom } from '../booking/entities/booking-room.entity';
 import {
   addDaysToKey,
@@ -46,10 +59,16 @@ import {
   countBookedRoomsByNight,
   findBusyRoomIds,
   lockPropertyRooms,
+  NON_BLOCKING_BOOKING_STATUSES,
   OUT_OF_SERVICE_ROOM_STATUSES,
   pickFreeRooms,
 } from '../booking/room-availability';
-import { countNights, vnToday } from '../common/utils/date.util';
+import {
+  countNights,
+  startOfVnDay,
+  toVnDateKey,
+  vnToday,
+} from '../common/utils/date.util';
 import { UserPayload } from '../common/interfaces/request-with-user.interface';
 import { ROLE } from '../user/enum/role';
 import { createHmac, timingSafeEqual } from 'crypto';
@@ -155,6 +174,16 @@ const text = (value: unknown): string | undefined =>
 
 const appendNote = (notes: string | undefined, line: string) =>
   notes ? `${notes}\n${line}` : line;
+
+/** Appends `[TAG <now>] body` unless the same body is already noted (repeated pulls / revisions). */
+const appendNoteOnce = (
+  notes: string | undefined,
+  tag: string,
+  body: string,
+) =>
+  notes?.includes(`] ${body}`)
+    ? notes
+    : appendNote(notes, `[${tag} ${new Date().toISOString()}] ${body}`);
 
 /**
  * Channex booking / revision attributes → OtaReservation. The booking key is `booking_id`
@@ -318,14 +347,19 @@ export class OtaService {
     return normalized || undefined;
   }
 
-  private resolveWebhookSecret(channel: OtaChannel): string | undefined {
+  private channelWebhookSecret(channel: OtaChannel): string | undefined {
     const credentials = channel.credentials as
       | Record<string, unknown>
       | undefined;
-    const perChannelSecret =
+    const secret =
       typeof credentials?.webhookSecret === 'string'
         ? credentials.webhookSecret.trim()
         : '';
+    return secret || undefined;
+  }
+
+  private resolveWebhookSecret(channel: OtaChannel): string | undefined {
+    const perChannelSecret = this.channelWebhookSecret(channel);
     if (perChannelSecret) return perChannelSecret;
     const envSecret =
       this.config.get<string>('OTA_WEBHOOK_SECRET') ||
@@ -379,7 +413,8 @@ export class OtaService {
    * Channex signing: lowercase hex HMAC-SHA256 of `${x-hmac-timestamp}.${raw body}`.
    * `allowLegacySignature` additionally accepts x-channex-signature / x-ota-signature
    * (HMAC of the raw body only) — legacy custom format only.
-   * Signed requests are required unless OTA_WEBHOOK_ALLOW_UNSIGNED=true.
+   * Signed requests are required unless OTA_WEBHOOK_ALLOW_UNSIGNED=true and the channel has no
+   * webhook secret of its own.
    */
   private authenticateWebhook(
     channel: OtaChannel,
@@ -428,7 +463,9 @@ export class OtaService {
         scheme: 'legacy-body-hmac',
       };
     }
-    if (!this.allowUnsignedWebhooks()) {
+    // A channel with its own webhook secret always requires a signature: the
+    // OTA_WEBHOOK_ALLOW_UNSIGNED escape hatch only covers channels without one.
+    if (!this.allowUnsignedWebhooks() || this.channelWebhookSecret(channel)) {
       throw new UnauthorizedException(
         hasSignature
           ? 'Webhook secret is not configured for this channel'
@@ -598,39 +635,46 @@ export class OtaService {
     });
   }
 
-  /** Assigns a free room of each requested type (shared availability rules); returns what couldn't be placed. */
+  /** Nightly price of one requested room: its own amount, else an even share of the total. */
+  private requestedNightly(
+    booking: Pick<Booking, 'checkIn' | 'checkOut'>,
+    request: RequestedRoom,
+    requestCount: number,
+    totalAmount: number,
+  ): number {
+    const roomTotal = request.amount ?? totalAmount / requestCount;
+    return round2(roomTotal / countNights(booking.checkIn, booking.checkOut));
+  }
+
+  /**
+   * Places each requested room in a free room of its type (shared availability rules), skipping
+   * rooms the booking already holds. Requests that can't be placed come back as unassigned rooms
+   * that keep their nightly price, so the room charge still covers what the OTA sold.
+   */
   private async allocateOtaRooms(
     manager: EntityManager,
     booking: Booking,
-    requested: RequestedRoom[],
-    totalAmount: number,
-  ): Promise<{ assigned: number; unassigned: string[] }> {
-    const nights = countNights(booking.checkIn, booking.checkOut);
-    const unassigned: string[] = [];
+    requests: Array<{ request: RequestedRoom; nightly: number }>,
+  ): Promise<{ assigned: number; unassigned: UnassignedRoom[] }> {
+    const unassigned: UnassignedRoom[] = [];
     let assigned = 0;
-    for (const request of requested) {
-      if (!request.roomTypeId) {
-        unassigned.push(request.label);
-        continue;
-      }
-      // Rooms saved earlier in this transaction already count as busy for the next pick.
-      const [room] = await pickFreeRooms(
-        manager,
-        booking.propertyId,
-        request.roomTypeId,
-        booking.checkIn,
-        booking.checkOut,
-      );
+    for (const { request, nightly } of requests) {
+      const room = request.roomTypeId
+        ? await this.pickRoomForBooking(manager, booking, request.roomTypeId)
+        : undefined;
       if (!room) {
-        unassigned.push(request.label);
+        unassigned.push({
+          roomTypeId: request.roomTypeId,
+          label: request.label,
+          nightly,
+        });
         continue;
       }
-      const roomTotal = request.amount ?? totalAmount / requested.length;
       await manager.save(
         manager.create(BookingRoom, {
           bookingId: booking.id,
           roomId: room.id,
-          priceAtBooking: round2(roomTotal / nights),
+          priceAtBooking: nightly,
         }),
       );
       assigned++;
@@ -638,16 +682,74 @@ export class OtaService {
     return { assigned, unassigned };
   }
 
-  private overbookingNote(unassigned: string[], conflicting: string[]): string {
-    const parts = [
+  /**
+   * One ordered lock over `roomIds` and every room of the requested types (the later
+   * pickFreeRooms calls re-lock a subset), so concurrent OTA imports can't deadlock.
+   */
+  private async lockRoomsForAllocation(
+    manager: EntityManager,
+    propertyId: string,
+    requested: RequestedRoom[],
+    roomIds: string[] = [],
+  ) {
+    const typeIds = [
+      ...new Set(
+        requested
+          .map((request) => request.roomTypeId)
+          .filter((id): id is string => !!id),
+      ),
+    ];
+    const typeRoomIds = typeIds.length
+      ? (
+          await manager.find(Room, {
+            where: { roomTypeId: In(typeIds) },
+            select: ['id'],
+          })
+        ).map((room) => room.id)
+      : [];
+    return lockPropertyRooms(manager, propertyId, {
+      roomIds: [...new Set([...roomIds, ...typeRoomIds])],
+    });
+  }
+
+  /** A free room of the type for the booking's stay that the booking doesn't hold yet. */
+  private async pickRoomForBooking(
+    manager: EntityManager,
+    booking: Booking,
+    roomTypeId: string,
+  ) {
+    const held = new Set(
+      (
+        await manager.find(BookingRoom, {
+          where: { bookingId: booking.id },
+          select: ['id', 'roomId'],
+        })
+      ).map((room) => room.roomId),
+    );
+    // Rooms saved earlier in this transaction already count as busy for the next pick.
+    const free = await pickFreeRooms(
+      manager,
+      booking.propertyId,
+      roomTypeId,
+      booking.checkIn,
+      booking.checkOut,
+      { count: held.size + 1, excludeBookingId: booking.id },
+    );
+    return free.find((room) => !held.has(room.id));
+  }
+
+  private overbookingSummary(
+    unassigned: string[],
+    conflicting: string[],
+  ): string {
+    return [
       ...(unassigned.length
         ? [`no free room for ${unassigned.join(', ')}`]
         : []),
       ...(conflicting.length
         ? [`room(s) ${conflicting.join(', ')} double-booked`]
         : []),
-    ];
-    return `[OVERBOOKING ${new Date().toISOString()}] ${parts.join('; ')}`;
+    ].join('; ');
   }
 
   // ===== CHANNEX BOOKING IMPORT =====
@@ -716,16 +818,31 @@ export class OtaService {
           }),
         );
 
-        const { unassigned } = await this.allocateOtaRooms(
+        await this.lockRoomsForAllocation(
+          manager,
+          channel.propertyId,
+          requested,
+        );
+        const { unassigned: unplaced } = await this.allocateOtaRooms(
           manager,
           booking,
-          requested,
-          totalAmount,
+          requested.map((request) => ({
+            request,
+            nightly: this.requestedNightly(
+              booking,
+              request,
+              requested.length,
+              totalAmount,
+            ),
+          })),
         );
+        const unassigned = unplaced.map((room) => room.label);
         if (unassigned.length > 0) {
-          booking.notes = appendNote(
+          booking.unassignedRooms = unplaced;
+          booking.notes = appendNoteOnce(
             booking.notes,
-            this.overbookingNote(unassigned, []),
+            'OVERBOOKING',
+            this.overbookingSummary(unassigned, []),
           );
           await manager.save(Booking, booking);
           this.logger.warn(
@@ -804,68 +921,33 @@ export class OtaService {
         booking.infants = reservation.infants;
       await manager.save(Booking, booking);
 
-      const rooms = await manager.find(BookingRoom, {
-        where: { bookingId: booking.id },
-      });
-      let conflicting: string[] = [];
-      let unassigned: string[] = [];
-      if (rooms.length > 0) {
-        const roomIds = rooms.map((room) => room.roomId);
-        const locked = await lockPropertyRooms(manager, booking.propertyId, {
-          roomIds,
-        });
-        const busy = await findBusyRoomIds(
-          manager,
-          roomIds,
-          stay.checkIn,
-          stay.checkOut,
-          booking.id,
-        );
-        conflicting = locked
-          .filter((room) => busy.has(room.id))
-          .map((room) => room.roomNumber);
-        if (totalAmount !== undefined && totalAmount > 0) {
-          const nightly = round2(
-            totalAmount /
-              countNights(stay.checkIn, stay.checkOut) /
-              rooms.length,
-          );
-          await manager.update(
-            BookingRoom,
-            { bookingId: booking.id },
-            { priceAtBooking: nightly },
-          );
-        }
-      } else {
-        unassigned = (
-          await this.allocateOtaRooms(
-            manager,
-            booking,
-            requested,
-            totalAmount ?? Number(booking.totalAmount || 0),
-          )
-        ).unassigned;
-      }
+      const { conflicting, unassigned, released, mismatched } =
+        await this.reconcileOtaRooms(manager, booking, requested, totalAmount);
 
       if (conflicting.length || unassigned.length) {
-        booking.notes = appendNote(
+        booking.notes = appendNoteOnce(
           booking.notes,
-          this.overbookingNote(unassigned, conflicting),
+          'OVERBOOKING',
+          this.overbookingSummary(unassigned, conflicting),
         );
-        await manager.save(Booking, booking);
         this.logger.warn(
           `OTA modification of ${bookingCode} overbooks: ${[...unassigned, ...conflicting].join(', ')}`,
         );
       }
+      if (released.length) {
+        const inHouse = booking.status === BookingStatus.CHECKED_IN;
+        booking.notes = appendNoteOnce(
+          booking.notes,
+          'OTA',
+          `room(s) ${released.join(', ')} no longer in the reservation${inHouse ? ' (guest in house: kept, check the bill)' : ': released'}`,
+        );
+      }
+      for (const note of mismatched) {
+        booking.notes = appendNoteOnce(booking.notes, 'OTA', note);
+      }
+      await manager.save(Booking, booking);
 
-      const hasRooms =
-        (await manager.count(BookingRoom, {
-          where: { bookingId: booking.id },
-        })) > 0;
-      const roomCharge =
-        !hasRooms && totalAmount !== undefined && totalAmount > 0
-          ? totalAmount
-          : await computeRoomCharge(manager, booking);
+      const roomCharge = await computeRoomCharge(manager, booking);
       await applyBookingTotals(manager, booking.id, roomCharge);
 
       this.logger.log(`Updated booking ${bookingCode} from Channex`);
@@ -878,6 +960,168 @@ export class OtaService {
         ...(conflicting.length ? { conflictingRooms: conflicting } : {}),
       };
     });
+  }
+
+  /**
+   * Brings the booking's rooms in line with what the OTA now sells, for the (possibly new) stay,
+   * without undoing what staff decided:
+   *  - each requested room keeps a current room of its type (a free one first), then any leftover
+   *    current room whatever its type (an upgrade or a re-assignment by staff stays; a type the OTA
+   *    changed is only flagged in the notes),
+   *  - a kept room that clashes with another booking moves to a free room of its own type (else of
+   *    the requested type) when there is one, not for in-house guests; otherwise it stays and is
+   *    reported as conflicting,
+   *  - requests left over get a free room of their type or become unassigned rooms,
+   *  - only a lower room count releases rooms, and never an in-house guest's.
+   * Prices follow the OTA amounts; without one, kept rooms keep their price and the others reuse
+   * the booking's current nightly prices.
+   */
+  private async reconcileOtaRooms(
+    manager: EntityManager,
+    booking: Booking,
+    requested: RequestedRoom[],
+    totalAmount: number | undefined,
+  ): Promise<{
+    conflicting: string[];
+    unassigned: string[];
+    released: string[];
+    mismatched: string[];
+  }> {
+    const inHouse = booking.status === BookingStatus.CHECKED_IN;
+    const current = await manager.find(BookingRoom, {
+      where: { bookingId: booking.id },
+      order: { createdAt: 'ASC' },
+    });
+    const currentIds = current.map((room) => room.roomId);
+
+    const locked = await this.lockRoomsForAllocation(
+      manager,
+      booking.propertyId,
+      requested,
+      currentIds,
+    );
+    const roomById = new Map(locked.map((room) => [room.id, room]));
+    const busy = await findBusyRoomIds(
+      manager,
+      currentIds,
+      booking.checkIn,
+      booking.checkOut,
+      booking.id,
+    );
+
+    // Prices: the OTA amounts, else the booking's current nightly prices.
+    const hasAmount = totalAmount !== undefined && totalAmount > 0;
+    const previousUnassigned = [...(booking.unassignedRooms ?? [])];
+    const known = [
+      ...current.map((room) => Number(room.priceAtBooking || 0)),
+      ...previousUnassigned.map((room) => Number(room.nightly || 0)),
+    ].filter((nightly) => nightly > 0);
+    const fallbackNightly = known.length
+      ? round2(known.reduce((sum, nightly) => sum + nightly, 0) / known.length)
+      : this.requestedNightly(
+          booking,
+          { label: '' },
+          requested.length,
+          Number(booking.totalAmount || 0),
+        );
+    const nightlyOf = (request: RequestedRoom) => {
+      if (hasAmount || request.amount !== undefined)
+        return this.requestedNightly(
+          booking,
+          request,
+          requested.length,
+          totalAmount ?? 0,
+        );
+      const index = previousUnassigned.findIndex(
+        (room) => room.roomTypeId === request.roomTypeId,
+      );
+      return index >= 0
+        ? round2(Number(previousUnassigned.splice(index, 1)[0].nightly || 0))
+        : fallbackNightly;
+    };
+    const typeOf = (room: BookingRoom) => roomById.get(room.roomId)?.roomTypeId;
+    const label = (roomId: string) =>
+      roomById.get(roomId)?.roomNumber ?? roomId;
+
+    // 1. Same type first (free rooms first), 2. then any leftover room.
+    const unmatched = [...current];
+    const take = (predicate: (room: BookingRoom) => boolean) => {
+      const index = unmatched.findIndex(predicate);
+      return index < 0 ? undefined : unmatched.splice(index, 1)[0];
+    };
+    const kept: Array<{ bookingRoom: BookingRoom; request: RequestedRoom }> =
+      [];
+    const waiting: RequestedRoom[] = [];
+    for (const request of requested) {
+      const match = request.roomTypeId
+        ? (take(
+            (room) =>
+              typeOf(room) === request.roomTypeId && !busy.has(room.roomId),
+          ) ?? take((room) => typeOf(room) === request.roomTypeId))
+        : undefined;
+      if (match) kept.push({ bookingRoom: match, request });
+      else waiting.push(request);
+    }
+    const toPlace: RequestedRoom[] = [];
+    const mismatched: string[] = [];
+    for (const request of waiting) {
+      const match = take((room) => !busy.has(room.roomId)) ?? take(() => true);
+      if (!match) {
+        toPlace.push(request);
+        continue;
+      }
+      kept.push({ bookingRoom: match, request });
+      if (request.roomTypeId && typeOf(match) !== request.roomTypeId) {
+        mismatched.push(
+          `the OTA now sells ${request.label}; room ${label(match.roomId)} is kept — move the guest if needed`,
+        );
+      }
+    }
+
+    // 3. A lower room count releases the leftover rooms (an in-house guest keeps them)
+    const released = unmatched.map((room) => label(room.roomId));
+    if (!inHouse && unmatched.length > 0) {
+      await manager.delete(BookingRoom, {
+        id: In(unmatched.map((room) => room.id)),
+      });
+    }
+
+    // 4. Kept rooms: new price, and off a clashing room when another one is free
+    const conflicting: string[] = [];
+    for (const { bookingRoom, request } of kept) {
+      if (hasAmount || request.amount !== undefined)
+        bookingRoom.priceAtBooking = nightlyOf(request);
+      if (busy.has(bookingRoom.roomId)) {
+        let alternative: { id: string } | undefined;
+        if (!inHouse) {
+          for (const roomTypeId of [typeOf(bookingRoom), request.roomTypeId]) {
+            if (!roomTypeId || alternative) continue;
+            alternative = await this.pickRoomForBooking(
+              manager,
+              booking,
+              roomTypeId,
+            );
+          }
+        }
+        if (alternative) bookingRoom.roomId = alternative.id;
+        else conflicting.push(label(bookingRoom.roomId));
+      }
+      await manager.save(BookingRoom, bookingRoom);
+    }
+
+    // 5. Requests still without a room
+    const { unassigned } = await this.allocateOtaRooms(
+      manager,
+      booking,
+      toPlace.map((request) => ({ request, nightly: nightlyOf(request) })),
+    );
+    booking.unassignedRooms = unassigned;
+    return {
+      conflicting,
+      unassigned: unassigned.map((room) => room.label),
+      released,
+      mismatched,
+    };
   }
 
   private async cancelOtaBooking(
@@ -1147,6 +1391,13 @@ export class OtaService {
     const fallbackRatePlanId =
       mapped.length === 1 ? text(options.channexRatePlanId) : undefined;
 
+    const pending = await this.countUnassignedByNight(
+      manager,
+      channel.propertyId,
+      options.fromKey,
+      options.toKey,
+    );
+
     for (const mapping of mapped) {
       const externalRoomId = mapping.externalRoomId as string;
       const roomType = await this.roomTypeRepo.findOne({
@@ -1154,10 +1405,14 @@ export class OtaService {
       });
       if (!roomType) continue;
 
-      const rooms = await manager.find(Room, {
-        where: { roomTypeId: roomType.id },
-        select: ['id', 'status'],
-      });
+      // A room type switched off locally is closed on the OTAs: 0 availability, no rate.
+      const active = roomType.isActive !== false;
+      const rooms = active
+        ? await manager.find(Room, {
+            where: { roomTypeId: roomType.id },
+            select: ['id', 'status'],
+          })
+        : [];
       const sellable = rooms.filter(
         (room) => !OUT_OF_SERVICE_ROOM_STATUSES.includes(room.status),
       );
@@ -1177,7 +1432,12 @@ export class OtaService {
       const nights = diffDateKeys(options.fromKey, options.toKey);
       for (let i = 0; i <= nights; i++) {
         const key = addDaysToKey(options.fromKey, i);
-        const free = Math.max(0, sellable.length - (booked.get(key) ?? 0));
+        const free = Math.max(
+          0,
+          sellable.length -
+            (booked.get(key) ?? 0) -
+            (pending.get(roomType.id)?.get(key) ?? 0),
+        );
         if (rangeValue === undefined) {
           rangeValue = free;
         } else if (free !== rangeValue) {
@@ -1203,7 +1463,9 @@ export class OtaService {
       const label = roomType.name || externalRoomId;
       const ratePlanId = text(mapping.externalRateId) ?? fallbackRatePlanId;
       const basePrice = Number(roomType.basePrice);
-      if (!ratePlanId) {
+      if (!active) {
+        ratesSkipped.push(`${label}: room type is inactive (availability 0)`);
+      } else if (!ratePlanId) {
         ratesSkipped.push(`${label}: no rate plan id on the mapping`);
       } else if (!Number.isFinite(basePrice) || basePrice <= 0) {
         ratesSkipped.push(`${label}: base price must be greater than 0`);
@@ -1218,6 +1480,49 @@ export class OtaService {
       }
     }
     return { availability, restrictions, ratesSkipped };
+  }
+
+  /**
+   * roomTypeId → (Vietnam night → rooms sold but not placed yet) within [fromKey, toKey]: they
+   * still need a room, so they are not offered again.
+   */
+  private async countUnassignedByNight(
+    manager: EntityManager,
+    propertyId: string,
+    fromKey: string,
+    toKey: string,
+  ): Promise<Map<string, Map<string, number>>> {
+    const bookings = await manager.find(Booking, {
+      where: {
+        propertyId,
+        status: Not(In(NON_BLOCKING_BOOKING_STATUSES)),
+        checkIn: LessThan(startOfVnDay(addDaysToKey(toKey, 1))),
+        checkOut: MoreThan(startOfVnDay(fromKey)),
+        unassignedRooms: Raw((alias) => `jsonb_array_length(${alias}) > 0`),
+      },
+      select: ['id', 'checkIn', 'checkOut', 'unassignedRooms'],
+    });
+    const result = new Map<string, Map<string, number>>();
+    for (const booking of bookings) {
+      const typed = (booking.unassignedRooms ?? []).filter(
+        (room): room is UnassignedRoom & { roomTypeId: string } =>
+          !!room.roomTypeId,
+      );
+      if (typed.length === 0) continue;
+      const firstNight = toVnDateKey(booking.checkIn);
+      const nights = countNights(booking.checkIn, booking.checkOut);
+      for (const room of typed) {
+        const perNight =
+          result.get(room.roomTypeId) ?? new Map<string, number>();
+        result.set(room.roomTypeId, perNight);
+        for (let i = 0; i < nights; i++) {
+          const key = addDaysToKey(firstNight, i);
+          if (key >= fromKey && key <= toKey)
+            perNight.set(key, (perNight.get(key) ?? 0) + 1);
+        }
+      }
+    }
+    return result;
   }
 
   async pushChannelARI(
@@ -1240,13 +1545,20 @@ export class OtaService {
     }
 
     const credentials = channel.credentials as Credentials | undefined;
-    const channexPropertyId =
-      text(body.channexPropertyId) ?? this.channexPropertyIdOf(channel);
+    // Always push to the Channex property stored on the channel: a body value may only repeat
+    // it, never redirect the push to another (possibly another hotel's) Channex property.
+    const channexPropertyId = this.channexPropertyIdOf(channel);
     const channexRatePlanId =
       text(body.channexRatePlanId) ?? text(credentials?.channexRatePlanId);
     if (!channexPropertyId) {
       throw new BadRequestException(
-        'channexPropertyId is required (set in credentials or pass in request body)',
+        'Set the Channex property id on this channel before pushing ARI',
+      );
+    }
+    const requestedPropertyId = text(body.channexPropertyId);
+    if (requestedPropertyId && requestedPropertyId !== channexPropertyId) {
+      throw new BadRequestException(
+        "channexPropertyId does not match this channel's Channex property",
       );
     }
 
@@ -1368,8 +1680,10 @@ export class OtaService {
         }
       }
 
-      const lastSyncAt = new Date();
-      syncLog.status = SyncStatus.SUCCESS;
+      // Every reservation failed → the pull failed (and the channel was not synced).
+      // Some failed → still a sync, with `failed` recorded in the log.
+      const allFailed = failed > 0 && created + updated + ignored === 0;
+      syncLog.status = allFailed ? SyncStatus.FAILED : SyncStatus.SUCCESS;
       syncLog.duration = Date.now() - startTime;
       syncLog.details = {
         ...syncLog.details,
@@ -1381,10 +1695,12 @@ export class OtaService {
         overbooked,
       };
       await this.syncLogRepo.save(syncLog);
-      await this.otaChannelRepo.update(channel.id, { lastSyncAt });
+      const lastSyncAt = allFailed ? channel.lastSyncAt : new Date();
+      if (!allFailed)
+        await this.otaChannelRepo.update(channel.id, { lastSyncAt });
 
       return {
-        success: true,
+        success: !allFailed,
         total: reservations.length,
         created,
         updated,
@@ -1423,7 +1739,7 @@ export class OtaService {
     this.assertPropertyAccess(propertyId, actor);
     const channels = await this.otaChannelRepo.find({
       where: { propertyId },
-      relations: ['otaMappings'],
+      relations: ['otaMappings', 'otaMappings.roomType'],
       order: { createdAt: 'DESC' },
     });
     return channels.map((channel) => this.toPublicChannel(channel));
@@ -1433,12 +1749,46 @@ export class OtaService {
     return this.toPublicChannel(await this.getChannelForActor(id, actor));
   }
 
+  /**
+   * Channex webhooks are routed by property_id, so one Channex property may be linked to only one
+   * active channel (otherwise every webhook for it is rejected as ambiguous).
+   */
+  private async assertChannexPropertyUnclaimed(
+    candidate: Pick<OtaChannel, 'type' | 'isActive' | 'credentials'> & {
+      id?: string;
+      propertyId: string;
+    },
+  ): Promise<void> {
+    if (candidate.type !== 'channex' || !candidate.isActive) return;
+    const channexPropertyId = this.channexPropertyIdOf(candidate as OtaChannel);
+    if (!channexPropertyId) return;
+    const active = await this.otaChannelRepo.find({
+      where: { type: 'channex', isActive: true },
+      select: ['id', 'name', 'propertyId', 'credentials'],
+    });
+    const clash = active.find(
+      (channel) =>
+        channel.id !== candidate.id &&
+        this.channexPropertyIdOf(channel) === channexPropertyId,
+    );
+    if (!clash) return;
+    // Only name the other channel when it belongs to the same hotel
+    const which =
+      clash.propertyId === candidate.propertyId
+        ? `channel "${clash.name}"`
+        : 'another active channel';
+    throw new BadRequestException(
+      `Channex property ${channexPropertyId} is already linked to ${which}. Deactivate it first.`,
+    );
+  }
+
   async createChannel(dto: CreateOtaChannelDto, actor?: UserPayload) {
     this.assertPropertyAccess(dto.propertyId, actor);
     const channel = this.otaChannelRepo.create({
       ...dto,
       credentials: this.mergeCredentials(undefined, dto.credentials),
     });
+    await this.assertChannexPropertyUnclaimed(channel);
     if (channel.isActive) channel.lastSyncAt = new Date();
     return this.toPublicChannel(await this.otaChannelRepo.save(channel));
   }
@@ -1457,6 +1807,15 @@ export class OtaService {
         channel.credentials,
         dto.credentials,
       );
+    if (changes.isActive !== undefined || changes.credentials !== undefined) {
+      await this.assertChannexPropertyUnclaimed({
+        id: channel.id,
+        propertyId: channel.propertyId,
+        type: channel.type,
+        isActive: changes.isActive ?? channel.isActive,
+        credentials: changes.credentials ?? channel.credentials,
+      });
+    }
     if (Object.keys(changes).length > 0)
       await this.otaChannelRepo.update(id, changes);
     return this.findChannelById(id, actor);

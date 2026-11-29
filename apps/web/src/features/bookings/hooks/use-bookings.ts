@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient, QueryClient } from '@tanstack/react-query';
-import { bookingService, CreatePaymentDto, UpdateBookingDto } from '../services/booking.service';
+import { bookingService, CreatePaymentDto, CreateServiceUsageDto, UpdateBookingDto } from '../services/booking.service';
 import { useAuthStore } from '@/store/use-auth-store';
 import { getErrorMessage } from '@/lib/errors';
 import { toast } from 'sonner';
@@ -97,7 +97,7 @@ export const useBookingMutation = () => {
   });
 
   const addServiceUsageMutation = useMutation({
-    mutationFn: ({ bookingId, data }: { bookingId: string; data: any }) =>
+    mutationFn: ({ bookingId, data }: { bookingId: string; data: CreateServiceUsageDto }) =>
       bookingService.addServiceUsage(bookingId, data),
     onSuccess: (_, variables) => {
       invalidateBookingQueries(queryClient, variables.bookingId);

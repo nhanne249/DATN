@@ -1,12 +1,25 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsOptional, IsEmail, IsBoolean, IsIn } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsEmail,
+  IsBoolean,
+  IsIn,
+  Matches,
+} from 'class-validator';
+import { Transform } from 'class-transformer';
+import { TIME_HH_MM, toHourMinute } from './time-of-day';
 
 export class CreatePropertyDto {
   @ApiProperty({ example: 'My Hotel' })
   @IsString()
   name: string;
 
-  @ApiProperty({ example: 'my-hotel', required: false, description: 'URL-safe unique identifier for login' })
+  @ApiProperty({
+    example: 'my-hotel',
+    required: false,
+    description: 'URL-safe unique identifier for login',
+  })
   @IsString()
   @IsOptional()
   slug?: string;
@@ -32,12 +45,16 @@ export class CreatePropertyDto {
   logo?: string;
 
   @ApiProperty({ example: '14:00', default: '14:00' })
+  @Transform(toHourMinute)
   @IsString()
+  @Matches(TIME_HH_MM, { message: 'checkInTime phải có dạng HH:mm' })
   @IsOptional()
   checkInTime?: string;
 
   @ApiProperty({ example: '12:00', default: '12:00' })
+  @Transform(toHourMinute)
   @IsString()
+  @Matches(TIME_HH_MM, { message: 'checkOutTime phải có dạng HH:mm' })
   @IsOptional()
   checkOutTime?: string;
 
@@ -71,7 +88,12 @@ export class CreatePropertyDto {
   @IsOptional()
   calendarDefaultView?: string;
 
-  @ApiProperty({ example: 'active', description: 'Trạng thái: pending | active | suspended | rejected (admin only)', required: false })
+  @ApiProperty({
+    example: 'active',
+    description:
+      'Trạng thái: pending | active | suspended | rejected (admin only)',
+    required: false,
+  })
   @IsIn(['pending', 'active', 'suspended', 'rejected'])
   @IsOptional()
   status?: 'pending' | 'active' | 'suspended' | 'rejected';

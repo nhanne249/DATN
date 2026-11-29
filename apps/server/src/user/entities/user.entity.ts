@@ -67,6 +67,11 @@ export class User {
   @Column({ type: 'timestamp', nullable: true })
   lockedUntil?: Date | null;
 
+  // Access tokens issued (iat) before this instant are rejected: set by logout-all, password
+  // changes/resets and locks, since JWTs can't be revoked individually
+  @Column({ type: 'timestamp', nullable: true })
+  sessionsValidAfter?: Date | null;
+
   // Why isLocked was set (e.g. 'property_suspended'), so restoring a property only unlocks its own locks
   @Column({ type: 'varchar', length: 30, nullable: true })
   lockReason?: string | null;

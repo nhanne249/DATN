@@ -137,6 +137,9 @@ export default function TasksPage() {
                         {task.room && (
                           <span className="text-xs text-blue-400 font-medium">Phòng: {task.room.roomNumber}</span>
                         )}
+                        {task.assignee && (
+                          <span className="text-xs text-gray-500">Phụ trách: {task.assignee.name}</span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -173,7 +176,7 @@ export default function TasksPage() {
 
       <TaskModal 
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => { setIsModalOpen(false); setEditingTask(null); }}
         task={editingTask}
         onSubmit={handleCreateOrUpdate}
         isPending={isCreating || isUpdating}

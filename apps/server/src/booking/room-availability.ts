@@ -6,7 +6,8 @@ import {
   toVnDateKey,
 } from '../common/utils/date.util';
 import { Room, RoomStatus } from '../room/entities/room.entity';
-import { BookingStatus } from './entities/booking.entity';
+import { Task, TaskStatus, TaskType } from '../task/entities/task.entity';
+import { Booking, BookingStatus } from './entities/booking.entity';
 import { BookingRoom } from './entities/booking-room.entity';
 import { addDaysToKey, diffDateKeys } from './booking-helpers';
 
@@ -190,4 +191,210 @@ export async function countBookedRoomsByNight(
   }
 
   return new Map([...occupied].map(([key, rooms]) => [key, rooms.size]));
+}
+
+// ===== Room status (front desk / housekeeping) =====
+//
+// CHECKED_IN bookings keep their rooms OCCUPIED; checkout (or moving the guest out) turns a room
+// CLEANING with a HOUSEKEEPING task, and completing that task makes it AVAILABLE again.
+
+const ROOM_STATUS_LABEL: Record<RoomStatus, string> = {
+  [RoomStatus.AVAILABLE]: 'available',
+  [RoomStatus.OCCUPIED]: 'occupied',
+  [RoomStatus.CLEANING]: 'being cleaned',
+  [RoomStatus.MAINTENANCE]: 'under maintenance',
+  [RoomStatus.BLOCKED]: 'blocked',
+};
+
+/** Statuses a checked-in guest can be moved into. */
+const MOVE_IN_ROOM_STATUSES: RoomStatus[] = [
+  RoomStatus.AVAILABLE,
+  RoomStatus.CLEANING,
+];
+
+/** roomId → bookingCode of the CHECKED_IN booking (other than `excludeBookingId`) holding it. */
+export async function findCheckedInRoomHolders(
+  manager: EntityManager,
+  roomIds: string[],
+  excludeBookingId?: string,
+): Promise<Map<string, string>> {
+  if (roomIds.length === 0) return new Map();
+  const qb = manager
+    .createQueryBuilder(BookingRoom, 'br')
+    .innerJoin('br.booking', 'b')
+    .select('br.roomId', 'roomId')
+    .addSelect('b.bookingCode', 'bookingCode')
+    .where('br.roomId IN (:...roomIds)', { roomIds })
+    .andWhere('b.status = :checkedIn', {
+      checkedIn: BookingStatus.CHECKED_IN,
+    });
+  if (excludeBookingId)
+    qb.andWhere('b.id <> :excludeBookingId', { excludeBookingId });
+  const rows = await qb.getRawMany<{ roomId: string; bookingCode: string }>();
+  return new Map(rows.map((row) => [row.roomId, row.bookingCode]));
+}
+
+/**
+ * Puts a guest into rooms: they become OCCUPIED. Check-in refuses MAINTENANCE / BLOCKED rooms;
+ * moving a checked-in guest (`move`) only accepts AVAILABLE / CLEANING rooms. Either way a room
+ * still held by another CHECKED_IN booking is refused. Locks the rooms.
+ */
+export async function occupyRooms(
+  manager: EntityManager,
+  propertyId: string,
+  roomIds: string[],
+  options: { bookingId?: string; move?: boolean } = {},
+): Promise<void> {
+  if (roomIds.length === 0) return;
+  const rooms = await lockPropertyRooms(manager, propertyId, { roomIds });
+  if (rooms.length !== new Set(roomIds).size) {
+    throw new BadRequestException('Room not found in this property');
+  }
+  const unusable = rooms.find((room) =>
+    options.move
+      ? !MOVE_IN_ROOM_STATUSES.includes(room.status)
+      : OUT_OF_SERVICE_ROOM_STATUSES.includes(room.status),
+  );
+  if (unusable) {
+    const label = ROOM_STATUS_LABEL[unusable.status] ?? unusable.status;
+    throw new BadRequestException(
+      options.move
+        ? `Cannot move the guest to room ${unusable.roomNumber}: it is ${label}. Pick an available room or one being cleaned.`
+        : `Cannot check in: room ${unusable.roomNumber} is ${label}.`,
+    );
+  }
+  const holders = await findCheckedInRoomHolders(
+    manager,
+    roomIds,
+    options.bookingId,
+  );
+  const held = rooms.find((room) => holders.has(room.id));
+  if (held) {
+    throw new BadRequestException(
+      `Room ${held.roomNumber} is still occupied by checked-in booking ${holders.get(held.id)}; check that guest out first.`,
+    );
+  }
+  await manager.update(
+    Room,
+    { id: In(rooms.map((room) => room.id)) },
+    { status: RoomStatus.OCCUPIED },
+  );
+}
+
+/** Room ids among `roomIds` that still have a PENDING / IN_PROGRESS housekeeping task. */
+async function findRoomsAwaitingCleaning(
+  manager: EntityManager,
+  roomIds: string[],
+): Promise<Set<string>> {
+  if (roomIds.length === 0) return new Set();
+  const rows = await manager
+    .createQueryBuilder(Task, 't')
+    .select('t.roomId', 'roomId')
+    .distinct(true)
+    .where('t.roomId IN (:...roomIds)', { roomIds })
+    .andWhere('t.type = :type', { type: TaskType.HOUSEKEEPING })
+    .andWhere('t.status <> :done', { done: TaskStatus.COMPLETED })
+    .getRawMany<{ roomId: string }>();
+  return new Set(rows.map((row) => row.roomId));
+}
+
+/**
+ * Undo of a check-in: OCCUPIED rooms no other CHECKED_IN booking holds go back to AVAILABLE — or to
+ * CLEANING when a housekeeping task for them is still open (the guest was let into a dirty room).
+ */
+export async function releaseRooms(
+  manager: EntityManager,
+  propertyId: string,
+  roomIds: string[],
+  bookingId: string,
+): Promise<void> {
+  if (roomIds.length === 0) return;
+  const rooms = await lockPropertyRooms(manager, propertyId, { roomIds });
+  const holders = await findCheckedInRoomHolders(manager, roomIds, bookingId);
+  const freed = rooms
+    .filter(
+      (room) => room.status === RoomStatus.OCCUPIED && !holders.has(room.id),
+    )
+    .map((room) => room.id);
+  if (freed.length === 0) return;
+  const dirty = await findRoomsAwaitingCleaning(manager, freed);
+  const clean = freed.filter((id) => !dirty.has(id));
+  if (dirty.size > 0)
+    await manager.update(
+      Room,
+      { id: In([...dirty]) },
+      { status: RoomStatus.CLEANING },
+    );
+  if (clean.length > 0)
+    await manager.update(
+      Room,
+      { id: In(clean) },
+      { status: RoomStatus.AVAILABLE },
+    );
+}
+
+/**
+ * The guest left the rooms (checkout or moved to another room): one PENDING HOUSEKEEPING task per
+ * room, and the rooms become CLEANING — except MAINTENANCE / BLOCKED rooms (they keep their status)
+ * and rooms another CHECKED_IN booking still holds. Locks the rooms.
+ */
+export async function vacateRooms(
+  manager: EntityManager,
+  booking: Pick<Booking, 'id' | 'propertyId' | 'bookingCode'>,
+  roomIds: string[],
+  reason: 'checkout' | 'move' = 'checkout',
+): Promise<void> {
+  if (roomIds.length === 0) return;
+  const rooms = await lockPropertyRooms(manager, booking.propertyId, {
+    roomIds,
+  });
+  const holders = await findCheckedInRoomHolders(manager, roomIds, booking.id);
+  const toClean = rooms
+    .filter(
+      (room) =>
+        !OUT_OF_SERVICE_ROOM_STATUSES.includes(room.status) &&
+        !holders.has(room.id),
+    )
+    .map((room) => room.id);
+  if (toClean.length > 0)
+    await manager.update(
+      Room,
+      { id: In(toClean) },
+      { status: RoomStatus.CLEANING },
+    );
+  if (rooms.length === 0) return;
+  const after = reason === 'checkout' ? 'trả phòng' : 'đổi phòng';
+  await manager.save(
+    rooms.map((room) =>
+      manager.create(Task, {
+        title: `Dọn phòng ${room.roomNumber} sau ${after}`,
+        description: `Đơn ${booking.bookingCode}`,
+        type: TaskType.HOUSEKEEPING,
+        status: TaskStatus.PENDING,
+        roomId: room.id,
+        bookingId: booking.id,
+        propertyId: booking.propertyId,
+      }),
+    ),
+  );
+}
+
+/**
+ * A housekeeping task was completed (and saved): a CLEANING room becomes AVAILABLE once no
+ * CHECKED_IN booking holds it and no other housekeeping task for it is still open.
+ */
+export async function markRoomCleaned(
+  manager: EntityManager,
+  propertyId: string,
+  roomId: string,
+): Promise<void> {
+  const [room] = await lockPropertyRooms(manager, propertyId, {
+    roomIds: [roomId],
+  });
+  if (room?.status !== RoomStatus.CLEANING) return;
+  const holders = await findCheckedInRoomHolders(manager, [roomId]);
+  if (holders.size > 0) return;
+  const stillDirty = await findRoomsAwaitingCleaning(manager, [roomId]);
+  if (stillDirty.size > 0) return;
+  await manager.update(Room, { id: room.id }, { status: RoomStatus.AVAILABLE });
 }

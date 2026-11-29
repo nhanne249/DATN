@@ -14,7 +14,7 @@ import { UserPayload } from '../common/interfaces/request-with-user.interface';
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { tmpdir } from 'os';
+import { resolveUploadRoot } from './upload-root';
 
 export interface MediaUploadFile {
   originalname: string;
@@ -28,20 +28,29 @@ export const MAX_UPLOAD_FILES = 10;
 
 const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
 // Stored names are always <uuid>.<ext>; legacy uploads may carry any short extension
-const STORED_FILENAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9]{1,10})?$/i;
+const STORED_FILENAME =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9]{1,10})?$/i;
 
 type ImageType = 'jpg' | 'png' | 'gif' | 'webp';
 
 /** Identifies the image format from its magic bytes; the client-supplied name/MIME is not trusted. */
 export function detectImageType(buffer: Buffer): ImageType | null {
   if (!buffer || buffer.length < 12) return null;
-  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpg';
-  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff)
+    return 'jpg';
+  if (
+    buffer
+      .subarray(0, 8)
+      .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  ) {
     return 'png';
   }
   const head6 = buffer.toString('latin1', 0, 6);
   if (head6 === 'GIF87a' || head6 === 'GIF89a') return 'gif';
-  if (buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP') {
+  if (
+    buffer.toString('latin1', 0, 4) === 'RIFF' &&
+    buffer.toString('latin1', 8, 12) === 'WEBP'
+  ) {
     return 'webp';
   }
   return null;
@@ -50,9 +59,7 @@ export function detectImageType(buffer: Buffer): ImageType | null {
 @Injectable()
 export class MediaService {
   private readonly logger = new Logger(MediaService.name);
-  private readonly uploadPath = path.resolve(
-    process.env.UPLOAD_DIR || path.join(tmpdir(), 'hotel-management-uploads'),
-  );
+  private readonly uploadPath = resolveUploadRoot();
 
   constructor(
     private readonly auditLogService: AuditLogService,
@@ -79,7 +86,9 @@ export class MediaService {
       throw new BadRequestException('Không có tệp nào được tải lên');
     }
     if (files.length > MAX_UPLOAD_FILES) {
-      throw new BadRequestException(`Tối đa ${MAX_UPLOAD_FILES} tệp mỗi lần tải lên`);
+      throw new BadRequestException(
+        `Tối đa ${MAX_UPLOAD_FILES} tệp mỗi lần tải lên`,
+      );
     }
     // Validate everything before writing anything
     const types = files.map((file) => this.validateImage(file));
@@ -128,7 +137,9 @@ export class MediaService {
     }
     const extension = path.extname(file.originalname || '').toLowerCase();
     if (!ALLOWED_EXTENSIONS.has(extension)) {
-      throw new BadRequestException('Chỉ chấp nhận ảnh JPG, PNG, WEBP hoặc GIF');
+      throw new BadRequestException(
+        'Chỉ chấp nhận ảnh JPG, PNG, WEBP hoặc GIF',
+      );
     }
     const type = detectImageType(file.buffer);
     if (!type) {
@@ -144,7 +155,10 @@ export class MediaService {
   ): Promise<{ url: string; filename: string }> {
     // Random name + extension derived from the detected content, never from the client
     const fileName = `${randomUUID()}.${type}`;
-    await fs.promises.writeFile(path.join(this.uploadPath, fileName), file.buffer);
+    await fs.promises.writeFile(
+      path.join(this.uploadPath, fileName),
+      file.buffer,
+    );
 
     const apiBase = (
       process.env.PUBLIC_API_URL ||
@@ -182,7 +196,10 @@ export class MediaService {
     if (actor.role === ROLE.ADMIN) return;
 
     const record = await this.auditLogService.findUploadRecord(fileName);
-    let ownerPropertyId = record?.details?.propertyId as string | null | undefined;
+    let ownerPropertyId = record?.details?.propertyId as
+      | string
+      | null
+      | undefined;
     if (record && ownerPropertyId === undefined && record.userId) {
       const uploader = await this.userRepo.findOne({
         where: { id: record.userId },
@@ -191,7 +208,8 @@ export class MediaService {
       ownerPropertyId = uploader?.propertyId ?? null;
     }
 
-    const sameProperty = !!actor.propertyId && ownerPropertyId === actor.propertyId;
+    const sameProperty =
+      !!actor.propertyId && ownerPropertyId === actor.propertyId;
     const ownUpload = !!record && record.userId === actor.id;
     if (!sameProperty && !ownUpload) {
       throw new ForbiddenException('Bạn không có quyền xóa tệp này');

@@ -1,20 +1,28 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsIn, IsOptional, IsString, Matches } from 'class-validator';
-
-const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+import {
+  IsBoolean,
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+} from 'class-validator';
+import { Transform } from 'class-transformer';
+import { TIME_HH_MM, toHourMinute } from './time-of-day';
 
 /** Explicit allowlist of the settings a property member may change. */
 export class UpdatePropertySettingsDto {
   @ApiPropertyOptional({ example: '14:00' })
   @IsOptional()
+  @Transform(toHourMinute)
   @IsString()
-  @Matches(TIME_OF_DAY, { message: 'checkInTime phải có dạng HH:mm' })
+  @Matches(TIME_HH_MM, { message: 'checkInTime phải có dạng HH:mm' })
   checkInTime?: string;
 
   @ApiPropertyOptional({ example: '12:00' })
   @IsOptional()
+  @Transform(toHourMinute)
   @IsString()
-  @Matches(TIME_OF_DAY, { message: 'checkOutTime phải có dạng HH:mm' })
+  @Matches(TIME_HH_MM, { message: 'checkOutTime phải có dạng HH:mm' })
   checkOutTime?: string;
 
   @ApiPropertyOptional({ example: false })

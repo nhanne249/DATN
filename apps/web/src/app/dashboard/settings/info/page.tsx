@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { Building2, Save, Upload, MapPin, Phone, Mail, Clock, Globe } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Building2, Save, Upload, MapPin, Phone, Mail, Clock, Globe, X, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -10,8 +10,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useProperty, useSettings, useSettingsMutation } from '@/features/settings/hooks/use-settings';
+import { mediaService } from '@/features/media/services/media.service';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthStore } from '@/store/use-auth-store';
+import { toast } from 'sonner';
+
+const ALLOWED_LOGO_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const MAX_LOGO_SIZE = 2 * 1024 * 1024;
 
 export default function SettingsInfoPage() {
   const { activePropertyId: propertyId } = useAuthStore();
@@ -21,6 +26,8 @@ export default function SettingsInfoPage() {
 
   const [localProp, setLocalProp] = useState<any>(null);
   const [localSettings, setLocalSettings] = useState<any>(null);
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (property) setLocalProp(property);
@@ -29,6 +36,39 @@ export default function SettingsInfoPage() {
   useEffect(() => {
     if (settings) setLocalSettings(settings);
   }, [settings]);
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!ALLOWED_LOGO_TYPES.includes(file.type)) {
+      toast.error('Chỉ chấp nhận ảnh JPG, PNG, WEBP hoặc GIF.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > MAX_LOGO_SIZE) {
+      toast.error('Dung lượng logo tối đa là 2MB.');
+      e.target.value = '';
+      return;
+    }
+
+    try {
+      setIsUploadingLogo(true);
+      const res = await mediaService.upload(file);
+      setLocalProp((prev: any) => (prev ? { ...prev, logo: res.data.url } : prev));
+      toast.success('Đã tải logo lên');
+    } catch (error: any) {
+      toast.error(error?.message || 'Không thể tải logo lên');
+    } finally {
+      setIsUploadingLogo(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleRemoveLogo = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setLocalProp((prev: any) => (prev ? { ...prev, logo: '' } : prev));
+  };
 
   const handleSave = async () => {
     if (!localProp || !localSettings) return;
@@ -133,12 +173,58 @@ export default function SettingsInfoPage() {
 
                 <div className="w-full md:w-64 flex flex-col gap-2">
                   <Label className="text-gray-600">Logo Khách sạn</Label>
-                  <div className="border-2 border-dashed border-gray-300 rounded-xl h-48 flex flex-col items-center justify-center bg-white/50 hover:bg-gray-100/50 transition-colors cursor-pointer group">
-                    <div className="h-16 w-16 bg-gray-50 rounded-full flex items-center justify-center mb-3 group-hover:scale-110 transition-transform">
-                      <Upload className="h-6 w-6 text-gray-500" />
-                    </div>
-                    <span className="text-sm text-gray-500 font-medium">Tải ảnh lên (Max 2MB)</span>
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => !isUploadingLogo && logoInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if ((e.key === 'Enter' || e.key === ' ') && !isUploadingLogo) {
+                        e.preventDefault();
+                        logoInputRef.current?.click();
+                      }
+                    }}
+                    className="relative border-2 border-dashed border-gray-300 rounded-xl h-48 flex flex-col items-center justify-center bg-white/50 hover:bg-gray-100/50 transition-colors cursor-pointer group overflow-hidden"
+                  >
+                    {isUploadingLogo ? (
+                      <div className="flex flex-col items-center gap-2 text-gray-500">
+                        <Loader2 className="h-6 w-6 animate-spin" />
+                        <span className="text-sm font-medium">Đang tải lên...</span>
+                      </div>
+                    ) : localProp?.logo ? (
+                      <>
+                        <img
+                          src={mediaService.getFileUrl(localProp.logo)}
+                          alt="Logo khách sạn"
+                          className="w-full h-full object-contain p-3"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleRemoveLogo}
+                          aria-label="Xóa logo"
+                          className="absolute top-2 right-2 p-1.5 bg-red-500 hover:bg-red-600 text-white rounded-full shadow-sm transition-colors"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                        <div className="absolute inset-x-0 bottom-0 bg-black/50 text-white text-xs text-center py-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                          Nhấn để thay đổi logo
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="h-16 w-16 bg-gray-50 rounded-full flex items-center justify-center mb-3 group-hover:scale-110 transition-transform">
+                          <Upload className="h-6 w-6 text-gray-500" />
+                        </div>
+                        <span className="text-sm text-gray-500 font-medium">Tải ảnh lên (Max 2MB)</span>
+                      </>
+                    )}
                   </div>
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept={ALLOWED_LOGO_TYPES.join(',')}
+                    className="hidden"
+                    onChange={handleLogoUpload}
+                  />
                 </div>
               </div>
             </CardContent>

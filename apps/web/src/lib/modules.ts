@@ -34,7 +34,9 @@ export const CONFIGURABLE_ROLES = [
 ] as const;
 
 export const DEFAULT_ROLE_MODULES: Record<string, string[]> = {
-  hotel_manager: MODULES.filter((m) => m.key !== 'permission_management').map((m) => m.key),
+  hotel_manager: MODULES.filter(
+    (m) => m.key !== 'permission_management' && m.key !== 'audit_logs',
+  ).map((m) => m.key),
   front_desk: ['calendar', 'bookings', 'customers', 'services', 'reports', 'invoices'],
   housekeeping: ['calendar', 'tasks'],
   maintenance: ['tasks'],

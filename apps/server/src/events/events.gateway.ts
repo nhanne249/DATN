@@ -17,7 +17,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from '../user/entities/user.entity';
 import { ROLE } from '../user/enum/role';
-import { loadSessionUser, sessionBlockReason } from '../auth/session-user';
+import {
+  isTokenRevoked,
+  loadSessionUser,
+  sessionBlockReason,
+  sessionsValidAfterSeconds,
+} from '../auth/session-user';
 import type { JwtPayload } from '../auth/strategies/jwt.strategy';
 
 interface SocketUser {
@@ -26,7 +31,11 @@ interface SocketUser {
   propertyId: string | null;
 }
 
-const DEV_ORIGINS = ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:3002'];
+const DEV_ORIGINS = [
+  'http://localhost:3000',
+  'http://localhost:3001',
+  'http://localhost:3002',
+];
 
 /** Same format as main.ts: comma separated CORS_ORIGINS, '*' wildcards allowed inside an entry. */
 function isAllowedOrigin(origin: string): boolean {
@@ -34,16 +43,42 @@ function isAllowedOrigin(origin: string): boolean {
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
-  const allowed = process.env.NODE_ENV === 'production' ? configured : [...configured, ...DEV_ORIGINS];
+  const allowed =
+    process.env.NODE_ENV === 'production'
+      ? configured
+      : [...configured, ...DEV_ORIGINS];
   return allowed.some((entry) => {
     if (entry === origin) return true;
     if (!entry.includes('*')) return false;
-    const escaped = entry.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+    const escaped = entry
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '.*');
     return new RegExp(`^${escaped}$`).test(origin);
   });
 }
 
-function readCookie(cookieHeader: string | undefined, name: string): string | undefined {
+/**
+ * The CORS option above only shapes response headers: engine.io still upgrades a cross-origin
+ * WebSocket, and the accessToken cookie would authenticate it. Browsers always send Origin, so a
+ * present Origin must be allowed (or the API's own host); non-browser clients send none.
+ */
+export function isAllowedHandshakeOrigin(
+  origin: string | undefined,
+  host: string | undefined,
+): boolean {
+  if (!origin) return true;
+  if (isAllowedOrigin(origin)) return true;
+  try {
+    return !!host && new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+function readCookie(
+  cookieHeader: string | undefined,
+  name: string,
+): string | undefined {
   if (!cookieHeader) return undefined;
   const pair = cookieHeader
     .split(';')
@@ -56,13 +91,18 @@ function readCookie(cookieHeader: string | undefined, name: string): string | un
   namespace: '/events',
   cors: {
     // Evaluated per handshake so CORS_ORIGINS loaded by ConfigModule is honoured
-    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+    origin: (
+      origin: string | undefined,
+      callback: (err: Error | null, allow?: boolean) => void,
+    ) => {
       callback(null, !origin || isAllowedOrigin(origin));
     },
     credentials: true,
   },
 })
-export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
+export class EventsGateway
+  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
+{
   @WebSocketServer()
   server: Server;
 
@@ -77,6 +117,12 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   afterInit(server: Server) {
     // Authenticate during the handshake, before the connection is established
     server.use((socket, next) => {
+      const { origin, host } = socket.handshake.headers;
+      if (!isAllowedHandshakeOrigin(origin, host)) {
+        this.logger.warn(`Rejected socket handshake from origin ${origin}`);
+        next(new Error('Origin not allowed'));
+        return;
+      }
       this.authenticate(socket)
         .then((user) => {
           socket.data.user = user;
@@ -133,12 +179,21 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     if (!payload?.sub || payload.purpose) throw new Error('Invalid token');
 
     const user = await loadSessionUser(this.userRepo, payload.sub);
-    if (!user || sessionBlockReason(user)) throw new Error('Session is no longer valid');
+    if (
+      !user ||
+      sessionBlockReason(user) ||
+      isTokenRevoked(sessionsValidAfterSeconds(user), payload.iat)
+    ) {
+      throw new Error('Session is no longer valid');
+    }
 
     return {
       id: user.id,
       role: user.role,
-      propertyId: user.role === ROLE.ADMIN ? (payload.propertyId ?? null) : user.propertyId,
+      propertyId:
+        user.role === ROLE.ADMIN
+          ? (payload.propertyId ?? null)
+          : user.propertyId,
     };
   }
 
@@ -146,9 +201,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     propertyId: string,
     payload: { roomId: string; roomNumber: string; status: string },
   ) {
-    this.server
-      .to(`property:${propertyId}`)
-      .emit('roomStatusChanged', payload);
+    this.server.to(`property:${propertyId}`).emit('roomStatusChanged', payload);
   }
 
   emitBookingCreated(propertyId: string, payload: { bookingId: string }) {

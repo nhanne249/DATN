@@ -72,14 +72,17 @@ export default function CustomersPage() {
     );
 
     const handleAddGuest = async () => {
-        if (!formData.name || !formData.phone) {
+        if (!formData.name.trim() || !formData.phone.trim()) {
             toast.error('Vui lòng nhập Tên và Số điện thoại!');
             return;
         }
 
         try {
             await createGuest({
-                ...formData,
+                name: formData.name.trim(),
+                phone: formData.phone.trim(),
+                email: formData.email.trim() || undefined,
+                idNumber: formData.idNumber.trim() || undefined,
                 propertyId: propertyId || ''
             });
             setIsAddModalOpen(false);
@@ -103,7 +106,7 @@ export default function CustomersPage() {
     const handleEditGuest = async () => {
         if (!selectedGuest) return;
 
-        if (!formData.name || !formData.phone) {
+        if (!formData.name.trim() || !formData.phone.trim()) {
             toast.error('Vui lòng nhập Tên và Số điện thoại!');
             return;
         }
@@ -112,10 +115,10 @@ export default function CustomersPage() {
             await updateGuest({
                 id: selectedGuest.id,
                 dto: {
-                    name: formData.name,
-                    phone: formData.phone,
-                    email: formData.email,
-                    idNumber: formData.idNumber
+                    name: formData.name.trim(),
+                    phone: formData.phone.trim(),
+                    email: formData.email.trim() || undefined,
+                    idNumber: formData.idNumber.trim() || undefined,
                 }
             });
             setIsEditModalOpen(false);
@@ -149,7 +152,13 @@ export default function CustomersPage() {
                     </p>
                 </div>
                 <div className="flex items-center gap-3">
-                    <Button onClick={() => setIsAddModalOpen(true)} className="bg-blue-600 hover:bg-blue-700 text-white">
+                    <Button
+                        onClick={() => {
+                            setFormData({ name: '', phone: '', email: '', idNumber: '' });
+                            setIsAddModalOpen(true);
+                        }}
+                        className="bg-blue-600 hover:bg-blue-700 text-white"
+                    >
                         <Plus className="mr-2 h-4 w-4" />
                         Thêm khách hàng
                     </Button>

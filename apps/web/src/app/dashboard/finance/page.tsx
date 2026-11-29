@@ -1,37 +1,170 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-    Plus, Search, Filter, Download, Wallet, CreditCard,
-    TrendingUp, TrendingDown, DollarSign
+    Plus, Search, Filter, Download, Wallet,
+    TrendingUp, TrendingDown, DollarSign, X
 } from 'lucide-react';
+import { format } from 'date-fns';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Label } from '@/components/ui/label';
 import { useExpenses, usePayments, useFinanceMutation } from '@/features/finance/hooks/use-finance';
 import { ExpenseTable } from '@/features/finance/components/ExpenseTable';
 import { PaymentTable } from '@/features/finance/components/PaymentTable';
 import { ExpenseModal } from '@/features/finance/components/ExpenseModal';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuthStore } from '@/store/use-auth-store';
-import { Expense } from '@/features/finance/types';
+import { CreateExpenseDto, Expense, PaymentMethod } from '@/features/finance/types';
+import { downloadCsvReport } from '@/features/bookings/services/report.service';
+import { sumBy, toNumber } from '@/lib/format';
+
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+    [PaymentMethod.CASH]: 'Tiền mặt',
+    [PaymentMethod.TRANSFER]: 'Chuyển khoản',
+    [PaymentMethod.CREDIT_CARD]: 'Thẻ tín dụng',
+    [PaymentMethod.MOMO]: 'MoMo',
+    [PaymentMethod.VN_PAY]: 'VNPAY',
+    [PaymentMethod.OTHER]: 'Khác',
+};
+
+const toDateKey = (value?: string | Date | null) => {
+    if (!value) return '';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '';
+    return format(d, 'yyyy-MM-dd');
+};
 
 export default function FinancePage() {
     const { activePropertyId: propertyId } = useAuthStore();
     const [activeTab, setActiveTab] = useState('payments');
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [selectedExpense, setSelectedExpense] = useState<Expense | null>(null);
+    const [searchTerm, setSearchTerm] = useState('');
+    const [startDate, setStartDate] = useState('');
+    const [endDate, setEndDate] = useState('');
+    const [methodFilter, setMethodFilter] = useState('ALL');
+    const [categoryFilter, setCategoryFilter] = useState('ALL');
 
-    const { data: expenses, isLoading: loadingExpenses } = useExpenses(propertyId || '');
-    const { data: payments, isLoading: loadingPayments } = usePayments(propertyId || '');
+    const { data: expenses = [], isLoading: loadingExpenses } = useExpenses(propertyId || '');
+    const { data: payments = [], isLoading: loadingPayments } = usePayments(propertyId || '');
     const { createExpense, updateExpense, removeExpense } = useFinanceMutation();
 
-    const totalIncome = payments?.reduce((sum, p) => sum + p.amount, 0) || 0;
-    const totalExpense = expenses?.reduce((sum, e) => sum + e.amount, 0) || 0;
+    const expenseCategories = useMemo(() => {
+        const set = new Set<string>();
+        expenses.forEach((e) => {
+            if (e.category) set.add(e.category);
+        });
+        return Array.from(set).sort();
+    }, [expenses]);
+
+    const filteredPayments = useMemo(() => {
+        const term = searchTerm.trim().toLowerCase();
+        return payments.filter((p) => {
+            if (methodFilter !== 'ALL' && p.method !== methodFilter) {
+                return false;
+            }
+            const dateKey = toDateKey(p.createdAt);
+            if (startDate && (!dateKey || dateKey < startDate)) return false;
+            if (endDate && (!dateKey || dateKey > endDate)) return false;
+            if (!term) return true;
+            const methodLabel = (PAYMENT_METHOD_LABELS[p.method] || p.method || '').toLowerCase();
+            return (
+                p.id?.toLowerCase().includes(term) ||
+                p.booking?.code?.toLowerCase().includes(term) ||
+                p.booking?.guest?.name?.toLowerCase().includes(term) ||
+                p.notes?.toLowerCase().includes(term) ||
+                p.reference?.toLowerCase().includes(term) ||
+                methodLabel.includes(term)
+            );
+        });
+    }, [payments, searchTerm, startDate, endDate, methodFilter]);
+
+    const filteredExpenses = useMemo(() => {
+        const term = searchTerm.trim().toLowerCase();
+        return expenses.filter((e) => {
+            if (categoryFilter !== 'ALL' && e.category !== categoryFilter) {
+                return false;
+            }
+            const dateKey = toDateKey(e.date);
+            if (startDate && (!dateKey || dateKey < startDate)) return false;
+            if (endDate && (!dateKey || dateKey > endDate)) return false;
+            if (!term) return true;
+            return (
+                e.id?.toLowerCase().includes(term) ||
+                e.code?.toLowerCase().includes(term) ||
+                e.title?.toLowerCase().includes(term) ||
+                e.category?.toLowerCase().includes(term) ||
+                e.description?.toLowerCase().includes(term)
+            );
+        });
+    }, [expenses, searchTerm, startDate, endDate, categoryFilter]);
+
+    const activeFilterCount = [
+        Boolean(startDate),
+        Boolean(endDate),
+        methodFilter !== 'ALL',
+        categoryFilter !== 'ALL',
+    ].filter(Boolean).length;
+
+    const resetFilters = () => {
+        setStartDate('');
+        setEndDate('');
+        setMethodFilter('ALL');
+        setCategoryFilter('ALL');
+    };
+
+    const totalIncome = sumBy(filteredPayments, (p) => p.amount);
+    const totalExpense = sumBy(filteredExpenses, (e) => e.amount);
     const balance = totalIncome - totalExpense;
 
-    const handleCreateExpense = (data: any) => {
+    const handleExportReport = () => {
+        downloadCsvReport(`bao-cao-tai-chinh-${format(new Date(), 'yyyy-MM-dd')}.csv`, [
+            {
+                title: 'Tổng quan Tài chính',
+                headers: ['Chỉ tiêu', 'Số tiền (VND)'],
+                rows: [
+                    ['Tổng doanh thu (Phiếu thu)', totalIncome],
+                    ['Tổng chi phí (Phiếu chi)', totalExpense],
+                    ['Lợi nhuận gộp', balance],
+                ],
+            },
+            {
+                title: `Danh sách Phiếu thu (${filteredPayments.length})`,
+                headers: ['Mã giao dịch', 'Mã đặt phòng', 'Khách hàng', 'Số tiền (VND)', 'Phương thức', 'Thời gian', 'Ghi chú'],
+                rows: filteredPayments.map((p) => [
+                    p.id.substring(0, 8).toUpperCase(),
+                    p.booking?.code || 'N/A',
+                    p.booking?.guest?.name || 'Khách vãng lai',
+                    toNumber(p.amount),
+                    PAYMENT_METHOD_LABELS[p.method] || p.method,
+                    p.createdAt ? format(new Date(p.createdAt), 'dd/MM/yyyy HH:mm') : '',
+                    p.notes || '',
+                ]),
+            },
+            {
+                title: `Danh sách Phiếu chi (${filteredExpenses.length})`,
+                headers: ['Mã chi', 'Hạng mục', 'Nội dung', 'Số tiền (VND)', 'Ngày chi', 'Định kỳ', 'Ghi chú'],
+                rows: filteredExpenses.map((e) => [
+                    e.code || e.id.substring(0, 8).toUpperCase(),
+                    e.category,
+                    e.title || '',
+                    toNumber(e.amount),
+                    e.date ? format(new Date(e.date), 'dd/MM/yyyy') : '',
+                    e.isRecurring ? 'Có' : 'Không',
+                    e.description || '',
+                ]),
+            },
+        ]);
+        toast.success('Đã xuất báo cáo tài chính (.csv)');
+    };
+
+    const handleCreateExpense = (data: CreateExpenseDto) => {
         if (selectedExpense) {
             updateExpense.mutate({ id: selectedExpense.id, dto: data });
         } else {
@@ -66,10 +199,14 @@ export default function FinancePage() {
                     </p>
                 </div>
                 <div className="flex items-center gap-3">
-                    <Button variant="outline" className="bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100">
+                    <Button
+                        variant="outline"
+                        className="bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100"
+                        onClick={handleExportReport}
+                    >
                         <Download className="mr-2 h-4 w-4" /> Xuất báo cáo
                     </Button>
-                    <Button 
+                    <Button
                         className="bg-blue-600 hover:bg-blue-700 text-white"
                         onClick={() => {
                             setSelectedExpense(null);
@@ -124,12 +261,87 @@ export default function FinancePage() {
                         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
                         <Input
                             placeholder="Tìm kiếm giao dịch..."
-                            className="bg-gray-50 border-gray-200 pl-9 focus-visible:ring-blue-500"
+                            value={searchTerm}
+                            onChange={(e) => setSearchTerm(e.target.value)}
+                            className="bg-white border-gray-200 pl-9 focus-visible:ring-blue-500"
                         />
                     </div>
-                    <Button variant="outline" className="bg-gray-50 border-gray-200 text-gray-500">
-                        <Filter className="mr-2 h-4 w-4" /> Lọc
-                    </Button>
+                    <Popover>
+                        <PopoverTrigger asChild>
+                            <Button
+                                variant="outline"
+                                className={
+                                    activeFilterCount > 0
+                                        ? 'bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100'
+                                        : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-100'
+                                }
+                            >
+                                <Filter className="mr-2 h-4 w-4" />
+                                Lọc{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+                            </Button>
+                        </PopoverTrigger>
+                        <PopoverContent className="w-80 bg-white border-gray-200 text-gray-900 space-y-4" align="start">
+                            <div className="flex items-center justify-between">
+                                <h4 className="font-semibold text-sm">Bộ lọc giao dịch</h4>
+                                {activeFilterCount > 0 && (
+                                    <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-gray-500" onClick={resetFilters}>
+                                        <X className="h-3 w-3 mr-1" /> Xóa lọc
+                                    </Button>
+                                )}
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                                <div className="space-y-1">
+                                    <Label className="text-xs text-gray-500">Từ ngày</Label>
+                                    <Input
+                                        type="date"
+                                        value={startDate}
+                                        onChange={(e) => setStartDate(e.target.value)}
+                                        className="bg-gray-50 border-gray-200 h-9 text-xs"
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label className="text-xs text-gray-500">Đến ngày</Label>
+                                    <Input
+                                        type="date"
+                                        value={endDate}
+                                        onChange={(e) => setEndDate(e.target.value)}
+                                        className="bg-gray-50 border-gray-200 h-9 text-xs"
+                                    />
+                                </div>
+                            </div>
+                            <div className="space-y-1">
+                                <Label className="text-xs text-gray-500">Phương thức thanh toán (Phiếu thu)</Label>
+                                <Select value={methodFilter} onValueChange={setMethodFilter}>
+                                    <SelectTrigger className="bg-gray-50 border-gray-200 h-9 text-xs">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent className="bg-white border-gray-200">
+                                        <SelectItem value="ALL">Tất cả phương thức</SelectItem>
+                                        <SelectItem value={PaymentMethod.CASH}>Tiền mặt</SelectItem>
+                                        <SelectItem value={PaymentMethod.TRANSFER}>Chuyển khoản</SelectItem>
+                                        <SelectItem value={PaymentMethod.CREDIT_CARD}>Thẻ tín dụng</SelectItem>
+                                        <SelectItem value={PaymentMethod.MOMO}>MoMo</SelectItem>
+                                        <SelectItem value={PaymentMethod.VN_PAY}>VNPAY</SelectItem>
+                                        <SelectItem value={PaymentMethod.OTHER}>Khác</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                            <div className="space-y-1">
+                                <Label className="text-xs text-gray-500">Hạng mục chi phí (Phiếu chi)</Label>
+                                <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+                                    <SelectTrigger className="bg-gray-50 border-gray-200 h-9 text-xs">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent className="bg-white border-gray-200">
+                                        <SelectItem value="ALL">Tất cả hạng mục</SelectItem>
+                                        {expenseCategories.map((cat) => (
+                                            <SelectItem key={cat} value={cat}>{cat}</SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                        </PopoverContent>
+                    </Popover>
                 </div>
             </div>
 
@@ -150,7 +362,7 @@ export default function FinancePage() {
                             <Skeleton className="h-[400px] w-full bg-gray-50" />
                         </div>
                     ) : (
-                        <PaymentTable payments={payments || []} />
+                        <PaymentTable payments={filteredPayments} />
                     )}
                 </TabsContent>
 
@@ -161,9 +373,9 @@ export default function FinancePage() {
                             <Skeleton className="h-[400px] w-full bg-gray-50" />
                         </div>
                     ) : (
-                        <ExpenseTable 
-                            expenses={expenses || []} 
-                            onEdit={handleEditExpense} 
+                        <ExpenseTable
+                            expenses={filteredExpenses}
+                            onEdit={handleEditExpense}
                             onDelete={handleDeleteExpense}
                         />
                     )}

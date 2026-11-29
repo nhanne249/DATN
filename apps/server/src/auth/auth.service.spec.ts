@@ -19,10 +19,18 @@ describe('AuthService', () => {
   const jwt = new JwtService({});
   const config = {
     get: (key: string, fallback?: string) =>
-      ({ JWT_ACCESS_SECRET: ACCESS_SECRET, JWT_REFRESH_SECRET: REFRESH_SECRET })[key] ?? fallback,
+      ({
+        JWT_ACCESS_SECRET: ACCESS_SECRET,
+        JWT_REFRESH_SECRET: REFRESH_SECRET,
+      })[key] ?? fallback,
   } as unknown as ConfigService;
 
-  const hotel = { id: 'prop-1', name: 'Hotel', slug: 'hotel', status: 'active' };
+  const hotel = {
+    id: 'prop-1',
+    name: 'Hotel',
+    slug: 'hotel',
+    status: 'active',
+  };
   let passwordHash: string;
 
   const hotelUser = (overrides: Record<string, unknown> = {}) => ({
@@ -53,6 +61,7 @@ describe('AuthService', () => {
       resetFailedLogin: jest.fn(),
       logAction: jest.fn(),
       setHashedRefreshToken: jest.fn(),
+      rotateRefreshToken: jest.fn().mockResolvedValue(true),
       repo: { update: jest.fn() },
     };
     properties = {
@@ -78,7 +87,10 @@ describe('AuthService', () => {
 
     expect(users.findAdminForLogin).not.toHaveBeenCalled();
     expect('user' in result && result.user.role).toBe(ROLE.INTERNAL_USER);
-    expect(users.setHashedRefreshToken).toHaveBeenCalledWith('user-1', expect.any(String));
+    expect(users.setHashedRefreshToken).toHaveBeenCalledWith(
+      'user-1',
+      expect.any(String),
+    );
   });
 
   it('logs the system admin in with the hotel as context without persisting it', async () => {
@@ -92,14 +104,22 @@ describe('AuthService', () => {
     expect(users.repo.update).not.toHaveBeenCalled();
     if (!('user' in result)) throw new Error('expected a session');
     expect(result.user.propertyId).toBe('prop-1');
-    const payload = await jwt.verifyAsync(result.accessToken, { secret: ACCESS_SECRET });
-    expect(payload).toMatchObject({ sub: 'admin-1', role: ROLE.ADMIN, propertyId: 'prop-1' });
+    const payload = await jwt.verifyAsync(result.accessToken, {
+      secret: ACCESS_SECRET,
+    });
+    expect(payload).toMatchObject({
+      sub: 'admin-1',
+      role: ROLE.ADMIN,
+      propertyId: 'prop-1',
+    });
   });
 
   it('counts a wrong password as a failed attempt', async () => {
     users.findForLogin.mockResolvedValue(hotelUser());
 
-    await expect(login('admin', 'wrong')).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(login('admin', 'wrong')).rejects.toBeInstanceOf(
+      UnauthorizedException,
+    );
     expect(users.handleFailedLogin).toHaveBeenCalledWith('user-1');
     expect(users.setHashedRefreshToken).not.toHaveBeenCalled();
   });
@@ -109,7 +129,9 @@ describe('AuthService', () => {
       hotelUser({ lockedUntil: new Date(Date.now() + 10 * 60_000) }),
     );
 
-    await expect(login('admin', 'wrong')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(login('admin', 'wrong')).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
     expect(users.handleFailedLogin).not.toHaveBeenCalled();
   });
 
@@ -128,7 +150,10 @@ describe('AuthService', () => {
     users.findOneWithSecrets.mockResolvedValue(user);
 
     const first = await login();
-    expect(first).toEqual({ requires2FA: true, challengeToken: expect.any(String) });
+    expect(first).toEqual({
+      requires2FA: true,
+      challengeToken: expect.any(String),
+    });
     expect(users.setHashedRefreshToken).not.toHaveBeenCalled();
     if (!('challengeToken' in first)) throw new Error('expected a challenge');
 
@@ -138,11 +163,17 @@ describe('AuthService', () => {
     expect(users.handleFailedLogin).toHaveBeenCalledWith('user-1');
 
     const code = speakeasy.totp({ secret, encoding: 'base32' });
-    const session = await service.loginWithTwoFactor(first.challengeToken, code);
+    const session = await service.loginWithTwoFactor(
+      first.challengeToken,
+      code,
+    );
     expect(session.user).toMatchObject({ id: 'user-1', propertySlug: 'hotel' });
     expect(session.user).not.toHaveProperty('password');
     expect(session.user).not.toHaveProperty('twoFactorSecret');
-    expect(users.setHashedRefreshToken).toHaveBeenCalledWith('user-1', expect.any(String));
+    expect(users.setHashedRefreshToken).toHaveBeenCalledWith(
+      'user-1',
+      expect.any(String),
+    );
   });
 
   it('does not accept an access token as a 2FA challenge', async () => {
@@ -151,9 +182,9 @@ describe('AuthService', () => {
       { secret: ACCESS_SECRET },
     );
 
-    await expect(service.loginWithTwoFactor(accessToken, '123456')).rejects.toBeInstanceOf(
-      UnauthorizedException,
-    );
+    await expect(
+      service.loginWithTwoFactor(accessToken, '123456'),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
     expect(users.findOneWithSecrets).not.toHaveBeenCalled();
   });
 
@@ -166,7 +197,9 @@ describe('AuthService', () => {
       hotelUser({ hashedRefreshToken: await bcrypt.hash(refreshToken, 4) }),
     );
 
-    await expect(service.logout({ refreshToken })).resolves.toEqual({ success: true });
+    await expect(service.logout({ refreshToken })).resolves.toEqual({
+      success: true,
+    });
     expect(users.setHashedRefreshToken).toHaveBeenCalledWith('user-1', null);
   });
 
@@ -176,10 +209,90 @@ describe('AuthService', () => {
       { secret: REFRESH_SECRET },
     );
     users.findOneWithSecrets.mockResolvedValue(
-      hotelUser({ isLocked: true, hashedRefreshToken: await bcrypt.hash(refreshToken, 4) }),
+      hotelUser({
+        isLocked: true,
+        hashedRefreshToken: await bcrypt.hash(refreshToken, 4),
+      }),
     );
 
-    await expect(service.refreshTokens(refreshToken)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.refreshTokens(refreshToken)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(users.setHashedRefreshToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps refreshing a live session while failed logins have the account temporarily locked', async () => {
+    const refreshToken = await jwt.signAsync(
+      { sub: 'user-1', role: ROLE.INTERNAL_USER },
+      { secret: REFRESH_SECRET },
+    );
+    users.findOneWithSecrets.mockResolvedValue(
+      hotelUser({
+        lockedUntil: new Date(Date.now() + 10 * 60_000),
+        hashedRefreshToken: await bcrypt.hash(refreshToken, 4),
+      }),
+    );
+
+    await expect(service.refreshTokens(refreshToken)).resolves.toMatchObject({
+      accessToken: expect.any(String),
+    });
+  });
+
+  it('does not resurrect a session revoked while the refresh was in flight', async () => {
+    const refreshToken = await jwt.signAsync(
+      { sub: 'user-1', role: ROLE.INTERNAL_USER },
+      { secret: REFRESH_SECRET },
+    );
+    const hashedRefreshToken = await bcrypt.hash(refreshToken, 4);
+    users.findOneWithSecrets.mockResolvedValue(
+      hotelUser({ hashedRefreshToken }),
+    );
+    // logout-all / password change cleared the hash after we read it
+    users.rotateRefreshToken.mockResolvedValue(false);
+
+    await expect(service.refreshTokens(refreshToken)).rejects.toThrow(
+      'Session was revoked',
+    );
+    expect(users.rotateRefreshToken).toHaveBeenCalledWith(
+      'user-1',
+      hashedRefreshToken,
+      expect.any(String),
+    );
+  });
+
+  it('refuses refresh tokens issued before the sessions were revoked', async () => {
+    const refreshToken = await jwt.signAsync(
+      { sub: 'user-1', role: ROLE.INTERNAL_USER },
+      { secret: REFRESH_SECRET },
+    );
+    users.findOneWithSecrets.mockResolvedValue(
+      hotelUser({
+        hashedRefreshToken: await bcrypt.hash(refreshToken, 4),
+        sessionsValidAfter: new Date(Date.now() + 60_000),
+      }),
+    );
+
+    await expect(service.refreshTokens(refreshToken)).rejects.toThrow(
+      'Session was revoked',
+    );
+    expect(users.rotateRefreshToken).not.toHaveBeenCalled();
+  });
+
+  it('still blocks the TOTP step of a new login while temporarily locked', async () => {
+    const secret = speakeasy.generateSecret({ length: 20 }).base32;
+    const user = hotelUser({ twoFactorEnabled: true, twoFactorSecret: secret });
+    users.findForLogin.mockResolvedValue(user);
+    const first = await login();
+    if (!('challengeToken' in first)) throw new Error('expected a challenge');
+    users.findOneWithSecrets.mockResolvedValue({
+      ...user,
+      lockedUntil: new Date(Date.now() + 10 * 60_000),
+    });
+
+    const code = speakeasy.totp({ secret, encoding: 'base32' });
+    await expect(
+      service.loginWithTwoFactor(first.challengeToken, code),
+    ).rejects.toBeInstanceOf(ForbiddenException);
     expect(users.setHashedRefreshToken).not.toHaveBeenCalled();
   });
 

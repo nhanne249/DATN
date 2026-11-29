@@ -503,7 +503,13 @@ function MatrixTab() {
             <div className="flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-3">
                     <Label className="text-sm font-medium">Vai trò:</Label>
-                    <Select value={selectedRole} onValueChange={setSelectedRole}>
+                    <Select
+                        value={selectedRole}
+                        onValueChange={(value) => {
+                            setSelectedRole(value);
+                            setPendingChanges({});
+                        }}
+                    >
                         <SelectTrigger className="w-64"><SelectValue placeholder="Chọn vai trò" /></SelectTrigger>
                         <SelectContent>
                             {matrix.roles.filter((r) => r.code !== 'admin').map((r) => (

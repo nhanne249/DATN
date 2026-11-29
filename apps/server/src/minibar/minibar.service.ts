@@ -97,7 +97,7 @@ export class MinibarService {
     if (bookingRoomId) where.bookingRoomId = bookingRoomId;
     return this.txRepo.find({
       where,
-      relations: ['item', 'staff'],
+      relations: ['item', 'staff', 'room', 'bookingRoom', 'bookingRoom.booking'],
       order: { createdAt: 'DESC' },
     });
   }

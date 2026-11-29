@@ -58,13 +58,42 @@ interface PublicWebsiteConfig {
     hotelName?: string;
     tagline?: string;
     description?: string;
+    address?: string;
+    phone?: string;
+    email?: string;
+    logoUrl?: string | null;
     bannerUrl?: string | null;
-    property?: { name?: string; address?: string; phone?: string; email?: string };
+    amenities?: string[];
+    property?: {
+        name?: string;
+        address?: string;
+        phone?: string;
+        email?: string;
+        checkInTime?: string;
+        checkOutTime?: string;
+    };
 }
 
 const DEFAULT_BANNER = 'https://images.unsplash.com/photo-1542314831-c6a4d14b8fc4?w=1920&q=80';
 
 const FALLBACK_ROOM_IMAGE = 'https://images.unsplash.com/photo-1611892440504-42a792e24d32?w=800&q=80';
+
+/** Server limit for adults / children on a public booking. */
+const MAX_GUESTS = 20;
+
+/**
+ * Today's calendar date in Vietnam (the hotel's timezone) as a local-midnight Date, so a visitor
+ * browsing from another timezone never picks a day the server already considers past.
+ */
+const vnToday = (): Date => {
+    const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' })
+        .format(new Date())
+        .split('-')
+        .map(Number);
+    return new Date(y, m - 1, d);
+};
+
+type StayRange = { from: Date | undefined; to?: Date | undefined };
 
 function BookingPage() {
     const searchParams = useSearchParams();
@@ -85,9 +114,9 @@ function BookingPage() {
     const heroTitle = siteConfig?.tagline || 'Nghỉ Dưỡng Đẳng Cấp';
     const heroDescription = siteConfig?.description || `Trải nghiệm không gian sang trọng, dịch vụ hoàn hảo tại ${hotelName}.`;
 
-    const [date, setDate] = useState<{ from: Date; to: Date | undefined }>({
-        from: new Date(),
-        to: addDays(new Date(), 2),
+    const [date, setDate] = useState<StayRange>(() => {
+        const today = vnToday();
+        return { from: today, to: addDays(today, 2) };
     });
     const [guests, setGuests] = useState({ adults: 2, children: 0 });
     const [rooms, setRooms] = useState<AvailableRoomType[]>([]);
@@ -200,21 +229,21 @@ function BookingPage() {
     };
 
     return (
-        <div className="min-h-screen bg-zinc-50 font-sans">
+        <div id="top" className="min-h-screen bg-zinc-50 font-sans">
             {/* Navbar */}
             <header className="bg-white/80 backdrop-blur-md sticky top-0 z-50 border-b border-zinc-200">
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
+                    <a href="#top" className="flex items-center gap-2">
                         <Building className="h-6 w-6 text-blue-600" />
                         <span className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-600 to-indigo-600">
                             {hotelName}
                         </span>
-                    </div>
-                    <nav className="hidden md:flex flex-1 justify-center space-x-8 text-sm font-medium text-gray-400">
-                        <a href="#" className="hover:text-blue-600 transition-colors">Trang chủ</a>
-                        <a href="#" className="hover:text-blue-600 transition-colors">Loại phòng</a>
-                        <a href="#" className="hover:text-blue-600 transition-colors">Dịch vụ</a>
-                        <a href="#" className="hover:text-blue-600 transition-colors">Liên hệ</a>
+                    </a>
+                    <nav className="hidden md:flex flex-1 justify-center space-x-8 text-sm font-medium text-gray-500">
+                        <a href="#top" className="hover:text-blue-600 transition-colors">Trang chủ</a>
+                        <a href="#rooms" className="hover:text-blue-600 transition-colors">Loại phòng</a>
+                        <a href="#amenities" className="hover:text-blue-600 transition-colors">Dịch vụ</a>
+                        <a href="#contact" className="hover:text-blue-600 transition-colors">Liên hệ</a>
                     </nav>
                     <div className="flex items-center gap-4">
                         <Button variant="ghost" className="hidden sm:flex" asChild>
@@ -280,13 +309,16 @@ function BookingPage() {
                                         initialFocus
                                         mode="range"
                                         defaultMonth={date?.from}
-                                        selected={date as never}
-                                        onSelect={setDate as never}
+                                        required
+                                        min={1}
+                                        selected={date.from ? { from: date.from, to: date.to } : undefined}
+                                        onSelect={(range) => {
+                                            // Never clear the stay: an empty pick keeps the previous one
+                                            if (range?.from) setDate({ from: range.from, to: range.to });
+                                        }}
                                         numberOfMonths={2}
                                         locale={vi}
-                                        disabled={(day) =>
-                                            day < new Date(new Date().setHours(0, 0, 0, 0))
-                                        }
+                                        disabled={(day) => day < vnToday()}
                                     />
                                 </PopoverContent>
                             </Popover>
@@ -336,7 +368,7 @@ function BookingPage() {
                                                     onClick={() =>
                                                         setGuests((prev) => ({
                                                             ...prev,
-                                                            adults: prev.adults + 1,
+                                                            adults: Math.min(MAX_GUESTS, prev.adults + 1),
                                                         }))
                                                     }
                                                 >
@@ -366,7 +398,7 @@ function BookingPage() {
                                                     onClick={() =>
                                                         setGuests((prev) => ({
                                                             ...prev,
-                                                            children: prev.children + 1,
+                                                            children: Math.min(MAX_GUESTS, prev.children + 1),
                                                         }))
                                                     }
                                                 >
@@ -403,7 +435,7 @@ function BookingPage() {
             </div>
 
             {/* Room Results */}
-            <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16">
+            <main id="rooms" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 scroll-mt-16">
                 {isSearching ? (
                     <div className="flex flex-col items-center gap-4 py-20">
                         <Loader2 className="h-10 w-10 animate-spin text-blue-600" />
@@ -418,7 +450,7 @@ function BookingPage() {
                                     : 'Không có phòng trống'}
                             </h2>
                             <p className="text-gray-400 hidden md:block">
-                                {format(date.from, 'dd/MM/yyyy', { locale: vi })} →{' '}
+                                {date.from && format(date.from, 'dd/MM/yyyy', { locale: vi })} →{' '}
                                 {date.to && format(date.to, 'dd/MM/yyyy', { locale: vi })} •{' '}
                                 {nights} đêm • {guests.adults} người lớn
                                 {guests.children > 0 && `, ${guests.children} trẻ em`}
@@ -448,6 +480,9 @@ function BookingPage() {
                                         ? room.amenities
                                         : [];
                                     const totalPrice = room.basePrice * nights;
+                                    const fitsParty =
+                                        guests.adults <= room.maxAdults &&
+                                        guests.children <= room.maxChildren;
 
                                     return (
                                         <Card
@@ -520,9 +555,13 @@ function BookingPage() {
                                                     <Button
                                                         className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl px-6 group"
                                                         onClick={() => handleSelectRoom(room)}
+                                                        disabled={!fitsParty}
+                                                        title={fitsParty ? undefined : 'Phòng không đủ chỗ cho số khách đã chọn'}
                                                     >
-                                                        Chọn phòng
-                                                        <ArrowRight className="ml-2 h-4 w-4 group-hover:translate-x-1 transition-transform" />
+                                                        {fitsParty ? 'Chọn phòng' : 'Không đủ chỗ'}
+                                                        {fitsParty && (
+                                                            <ArrowRight className="ml-2 h-4 w-4 group-hover:translate-x-1 transition-transform" />
+                                                        )}
                                                     </Button>
                                                 </div>
                                             </CardContent>
@@ -542,15 +581,47 @@ function BookingPage() {
                 )}
             </main>
 
-            {/* Footer */}
-            <footer className="bg-gray-50 text-gray-500 py-12 mt-12 border-t border-gray-200">
-                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row justify-between items-center">
-                    <div className="flex items-center gap-2 mb-4 md:mb-0">
+            {/* Amenities / Services */}
+            <section id="amenities" className="bg-white border-t border-zinc-200 py-14 scroll-mt-16">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                    <div className="text-center mb-10">
+                        <h2 className="text-2xl font-bold text-zinc-900">Dịch vụ & Tiện ích</h2>
+                        <p className="text-sm text-zinc-500 mt-1">
+                            Trải nghiệm lưu trú tiện nghi tại {hotelName}
+                        </p>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+                        {(siteConfig?.amenities && siteConfig.amenities.length > 0
+                            ? siteConfig.amenities
+                            : ['Wifi miễn phí', 'Lễ tân hỗ trợ', 'Nhận phòng ' + (siteConfig?.property?.checkInTime || '14:00'), 'Trả phòng ' + (siteConfig?.property?.checkOutTime || '12:00')]
+                        ).map((amenity) => (
+                            <div
+                                key={amenity}
+                                className="flex items-center gap-2.5 p-4 rounded-xl border border-zinc-200 bg-zinc-50 text-sm font-medium text-zinc-700"
+                            >
+                                <Check className="h-4 w-4 text-emerald-500 shrink-0" />
+                                <span>{amenity}</span>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            </section>
+
+            {/* Footer / Contact */}
+            <footer id="contact" className="bg-gray-50 text-gray-500 py-12 border-t border-gray-200 scroll-mt-16">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row justify-between items-center gap-4">
+                    <div className="flex items-center gap-2">
                         <Building className="h-6 w-6 text-gray-400" />
                         <span className="text-xl font-bold text-gray-800">{hotelName}</span>
                     </div>
-                    <p className="text-sm">
-                        {[siteConfig?.property?.address, siteConfig?.property?.phone].filter(Boolean).join(' · ')}
+                    <p className="text-sm text-center md:text-right">
+                        {[
+                            siteConfig?.address || siteConfig?.property?.address,
+                            siteConfig?.phone || siteConfig?.property?.phone,
+                            siteConfig?.email || siteConfig?.property?.email,
+                        ]
+                            .filter(Boolean)
+                            .join(' · ')}
                         {' '}© {hotelName}.
                     </p>
                 </div>

@@ -6,13 +6,15 @@ import { Button } from '@/components/ui/button';
 import { DateRangePicker } from '@/components/ui/date-range-picker';
 import { DateRange } from 'react-day-picker';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Download, Calendar as CalendarIcon, HandCoins, Building2, SmartphoneNfc, FileX2 } from 'lucide-react';
+import { Download, Calendar as CalendarIcon, HandCoins, Building2, SmartphoneNfc, FileX2, Wallet } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { useAuthStore } from '@/store/use-auth-store';
 import { usePaymentsReport } from '@/features/bookings/hooks/use-reports';
+import { downloadCsvReport } from '@/features/bookings/services/report.service';
 import { Skeleton } from '@/components/ui/skeleton';
-import { subDays, startOfMonth, endOfMonth, format } from 'date-fns';
+import { subDays, startOfMonth, endOfMonth, startOfYear, endOfYear, format } from 'date-fns';
 import { useMemo } from 'react';
+import { toast } from 'sonner';
 
 // static data removed
 
@@ -35,7 +37,7 @@ const getDatesFromPeriod = (period: string, customRange?: DateRange) => {
             end = endOfMonth(last);
             break;
         }
-        case 'thisYear': start = startOfMonth(now); end = endOfMonth(now); break; // Simplified
+        case 'thisYear': start = startOfYear(now); end = endOfYear(now); break;
         case 'custom':
             if (customRange?.from && customRange?.to) {
                 start = customRange.from;
@@ -59,7 +61,39 @@ export default function PaymentsReportPage() {
     const { data: reportData, isLoading } = usePaymentsReport(propertyId || '', start, end);
 
     const data = reportData?.data || [];
-    const kpi = reportData?.kpi || { bank: 0, cash: 0, card: 0, debt: 0 };
+    // bank + cash + card + ewallet (MoMo / VNPay) + other = all completed payments of the range
+    const kpi = { bank: 0, cash: 0, card: 0, ewallet: 0, other: 0, total: 0, debt: 0, ...reportData?.kpi };
+
+    const handleExport = () => {
+        downloadCsvReport(`bao-cao-thanh-toan-${start}-${end}.csv`, [
+            {
+                title: `Tổng quan Thanh toán (${start} đến ${end})`,
+                headers: ['Phương thức / Chỉ tiêu', 'Số tiền (VND)'],
+                rows: [
+                    ['Chuyển khoản', kpi.bank ?? 0],
+                    ['Tiền mặt', kpi.cash ?? 0],
+                    ['Thẻ VISA/Master', kpi.card ?? 0],
+                    ['Ví điện tử (MoMo, VNPay)', kpi.ewallet ?? 0],
+                    ['Khác', kpi.other ?? 0],
+                    ['Tổng đã thu', kpi.total ?? 0],
+                    ['Công nợ (Chưa thu)', kpi.debt ?? 0],
+                ],
+            },
+            {
+                title: 'Chi tiết theo ngày',
+                headers: ['Ngày', 'Chuyển khoản (VND)', 'Tiền mặt (VND)', 'Thẻ (VND)', 'Ví điện tử (VND)', 'Khác (VND)'],
+                rows: data.map((row: any) => [
+                    row.date || '',
+                    row.bank ?? 0,
+                    row.cash ?? 0,
+                    row.card ?? 0,
+                    row.ewallet ?? 0,
+                    row.other ?? 0,
+                ]),
+            },
+        ]);
+        toast.success('Đã xuất báo cáo thanh toán (.csv)');
+    };
 
     return (
         <div className="space-y-6">
@@ -91,7 +125,12 @@ export default function PaymentsReportPage() {
                             <SelectItem value="custom">Tùy chỉnh...</SelectItem>
                         </SelectContent>
                     </Select>
-                    <Button variant="outline" className="border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-600">
+                    <Button
+                        variant="outline"
+                        className="border-gray-200 bg-gray-50 hover:bg-gray-100 text-gray-600"
+                        onClick={handleExport}
+                        disabled={isLoading}
+                    >
                         <Download className="w-4 h-4 mr-2" />
                         Xuất báo cáo
                     </Button>
@@ -99,7 +138,7 @@ export default function PaymentsReportPage() {
             </div>
 
             {/* KPI Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
                 <Card className="bg-emerald-950/20 border-emerald-900/50 hover:bg-emerald-900/20 transition-colors">
                     <CardContent className="p-6">
                         <div className="flex justify-between items-start">
@@ -142,6 +181,21 @@ export default function PaymentsReportPage() {
                     </CardContent>
                 </Card>
 
+                <Card className="bg-amber-950/20 border-amber-900/50 hover:bg-amber-900/20 transition-colors">
+                    <CardContent className="p-6">
+                        <div className="flex justify-between items-start">
+                            <div>
+                                <p className="text-sm font-medium text-amber-500 uppercase tracking-wider">Ví điện tử / Khác</p>
+                                <h3 className="text-2xl font-bold text-gray-900 mt-2">{formatVND(kpi.ewallet + kpi.other)}</h3>
+                                <p className="text-xs text-gray-500 mt-1">MoMo, VNPay: {formatVND(kpi.ewallet)} · Khác: {formatVND(kpi.other)}</p>
+                            </div>
+                            <div className="w-10 h-10 rounded-full bg-amber-500/10 flex items-center justify-center">
+                                <Wallet className="w-5 h-5 text-amber-500" />
+                            </div>
+                        </div>
+                    </CardContent>
+                </Card>
+
                 <Card className="bg-rose-950/20 border-rose-900/50 hover:bg-rose-900/20 transition-colors">
                     <CardContent className="p-6">
                         <div className="flex justify-between items-start">
@@ -178,17 +232,27 @@ export default function PaymentsReportPage() {
                                         <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.8} />
                                         <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
                                     </linearGradient>
+                                    <linearGradient id="colorWallet" x1="0" y1="0" x2="0" y2="1">
+                                        <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.8} />
+                                        <stop offset="95%" stopColor="#f59e0b" stopOpacity={0} />
+                                    </linearGradient>
+                                    <linearGradient id="colorOther" x1="0" y1="0" x2="0" y2="1">
+                                        <stop offset="5%" stopColor="#71717a" stopOpacity={0.8} />
+                                        <stop offset="95%" stopColor="#71717a" stopOpacity={0} />
+                                    </linearGradient>
                                 </defs>
                                 <XAxis dataKey="date" stroke="#52525b" fontSize={12} tickLine={false} axisLine={false} />
                                 <YAxis stroke="#52525b" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(value) => `${value / 1000000}M`} />
                                 <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
                                 <Tooltip
                                     contentStyle={{ backgroundColor: '#18181b', borderColor: '#27272a', color: '#fff', borderRadius: '8px' }}
-                                    formatter={(value: any) => [formatVND(value as number), '']}
+                                    formatter={(value: any, name: any) => [formatVND(value as number), name]}
                                 />
                                 <Area type="monotone" dataKey="bank" name="Chuyển khoản" stroke="#10b981" fillOpacity={1} fill="url(#colorBank)" stackId="1" />
                                 <Area type="monotone" dataKey="card" name="Thẻ VISA/Master" stroke="#c084fc" fillOpacity={1} fill="url(#colorCard)" stackId="1" />
                                 <Area type="monotone" dataKey="cash" name="Tiền mặt" stroke="#3b82f6" fillOpacity={1} fill="url(#colorCash)" stackId="1" />
+                                <Area type="monotone" dataKey="ewallet" name="Ví điện tử (MoMo, VNPay)" stroke="#f59e0b" fillOpacity={1} fill="url(#colorWallet)" stackId="1" />
+                                <Area type="monotone" dataKey="other" name="Khác" stroke="#71717a" fillOpacity={1} fill="url(#colorOther)" stackId="1" />
                             </AreaChart>
                         </ResponsiveContainer>
                     </div>

@@ -34,6 +34,8 @@ import { RoomAsset } from './asset/entities/room-asset.entity';
 import { ROLE } from './user/enum/role';
 import * as bcrypt from 'bcrypt';
 import { addDays, subDays, format } from 'date-fns';
+import { resolveInitialAdminPassword } from './auth/initial-admin-password';
+import { demoUserPassword, demoSeedRefusal } from './seed-guard';
 
 function rnd<T>(arr: T[]): T {
     return arr[Math.floor(Math.random() * arr.length)];
@@ -51,8 +53,9 @@ export class SeedService implements OnApplicationBootstrap {
             this.logger.log('[SEED] Skipped (SEED_ON_START is not "true")');
             return;
         }
-        if (process.env.NODE_ENV === 'production') {
-            this.logger.warn('[SEED] Refusing to seed in production environment');
+        const refusal = demoSeedRefusal();
+        if (refusal) {
+            this.logger.warn(`[SEED] ${refusal}`);
             return;
         }
         try {
@@ -104,31 +107,30 @@ export class SeedService implements OnApplicationBootstrap {
         const pid = property.id;
         this.logger.log(`✓ Property: ${property.name} (${pid})`);
 
-        // ── Admin user (upsert) ──
-        const adminHash = await bcrypt.hash('Admin123@', 10);
-        let adminUser = await userRepo.findOne({ where: { username: 'admin', role: ROLE.ADMIN } });
-        if (adminUser) {
-            await userRepo.save({ ...adminUser, password: adminHash, name: 'Super Admin', phone: '+84999999999' });
-        } else {
-            await userRepo.save(userRepo.create({ username: 'admin', phone: '+84999999999', name: 'Super Admin', password: adminHash, role: ROLE.ADMIN }));
+        // ── Admin user: created when missing, never overwritten (an existing password is kept) ──
+        const adminUser = await userRepo.findOne({ where: { username: 'admin', role: ROLE.ADMIN } });
+        if (!adminUser) {
+            const { password } = resolveInitialAdminPassword(process.env.SEED_ADMIN_PASSWORD);
+            await userRepo.save(userRepo.create({ username: 'admin', phone: '+84999999999', name: 'Super Admin', password: await bcrypt.hash(password, 10), role: ROLE.ADMIN }));
+            this.logger.log('✓ Admin user created');
         }
-        this.logger.log('✓ Admin user upserted');
 
-        // ── Staff users (upsert) ──
+        // ── Staff users: created when missing; existing accounts keep their password ──
         const staffUsers = [
-            { username: 'manager', phone: '+84900000001', name: 'Nguyễn Văn Quản', hash: await bcrypt.hash('Manager123@', 10) },
-            { username: 'frontdesk', phone: '+84900000002', name: 'Trần Thị Lễ Tân', hash: await bcrypt.hash('Front123@', 10) },
-            { username: 'housekeeping', phone: '+84900000003', name: 'Lê Minh Dọn Phòng', hash: await bcrypt.hash('House123@', 10) },
+            { username: 'manager', phone: '+84900000001', name: 'Nguyễn Văn Quản', password: 'Manager123@' },
+            { username: 'frontdesk', phone: '+84900000002', name: 'Trần Thị Lễ Tân', password: 'Front123@' },
+            { username: 'housekeeping', phone: '+84900000003', name: 'Lê Minh Dọn Phòng', password: 'House123@' },
         ];
         for (const s of staffUsers) {
-            let existing = await userRepo.findOne({ where: { username: s.username, propertyId: pid } });
+            const existing = await userRepo.findOne({ where: { username: s.username, propertyId: pid } });
             if (existing) {
-                await userRepo.save({ ...existing, password: s.hash, name: s.name, phone: s.phone });
+                await userRepo.update(existing.id, { name: s.name, phone: s.phone });
             } else {
-                await userRepo.save(userRepo.create({ ...s, password: s.hash, role: ROLE.INTERNAL_USER, propertyId: pid }));
+                const password = await bcrypt.hash(demoUserPassword(s.password), 10);
+                await userRepo.save(userRepo.create({ username: s.username, phone: s.phone, name: s.name, password, role: ROLE.INTERNAL_USER, propertyId: pid }));
             }
         }
-        this.logger.log('✓ Staff users upserted');
+        this.logger.log('✓ Staff users ensured');
 
         // ── Room Types (upsert by code) ──
         const roomTypesData = [

@@ -1,5 +1,12 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, IsBoolean, IsOptional, IsObject, IsUUID, Matches } from 'class-validator';
+import {
+  IsString,
+  IsBoolean,
+  IsOptional,
+  IsObject,
+  IsUUID,
+  Matches,
+} from 'class-validator';
 
 export class CreateOtaChannelDto {
   @ApiProperty({ example: 'Channex' })
@@ -10,7 +17,9 @@ export class CreateOtaChannelDto {
   @IsString()
   type: string;
 
-  @ApiPropertyOptional({ example: { apiKey: '...', channexPropertyId: '...', sandbox: true } })
+  @ApiPropertyOptional({
+    example: { apiKey: '...', channexPropertyId: '...', sandbox: true },
+  })
   @IsOptional()
   @IsObject()
   credentials?: Record<string, unknown>;
@@ -169,7 +178,10 @@ export interface OtaWebhookHeaders {
 }
 
 export class PushAriBodyDto {
-  @ApiPropertyOptional({ description: 'Channex Property ID from credentials if not set per-channel' })
+  @ApiPropertyOptional({
+    description:
+      "Optional sanity check: must equal the channel's stored Channex property id (400 otherwise)",
+  })
   @IsOptional()
   @IsString()
   channexPropertyId?: string;
@@ -182,12 +194,16 @@ export class PushAriBodyDto {
   @IsString()
   channexRatePlanId?: string;
 
-  @ApiPropertyOptional({ description: 'Date from YYYY-MM-DD (default: today, Vietnam time)' })
+  @ApiPropertyOptional({
+    description: 'Date from YYYY-MM-DD (default: today, Vietnam time)',
+  })
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'dateFrom must be YYYY-MM-DD' })
   dateFrom?: string;
 
-  @ApiPropertyOptional({ description: 'Date to YYYY-MM-DD, inclusive (default: dateFrom + 90 days)' })
+  @ApiPropertyOptional({
+    description: 'Date to YYYY-MM-DD, inclusive (default: dateFrom + 90 days)',
+  })
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'dateTo must be YYYY-MM-DD' })
   dateTo?: string;

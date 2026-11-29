@@ -2,11 +2,23 @@
 
 import React, { useState } from 'react';
 import { Globe, RefreshCcw, Plus } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { useOtaChannels, useOtaMutation, useOtaLogs } from '@/features/ota/hooks/use-ota';
+import { otaService } from '@/features/ota/services/ota.service';
 import { ChannelCard } from '@/features/ota/components/ChannelCard';
 import { MappingTable } from '@/features/ota/components/MappingTable';
 import { SyncLogTable } from '@/features/ota/components/SyncLogTable';
@@ -19,10 +31,13 @@ import type { CreateOtaChannelDto, OtaChannel } from '@/features/ota/types';
 
 export default function ChannelManagerPage() {
   const { activePropertyId: propertyId } = useAuthStore();
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState('overview');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const [editingChannel, setEditingChannel] = useState<OtaChannel | null>(null);
+  const [channelToDelete, setChannelToDelete] = useState<OtaChannel | null>(null);
+  const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [mappingForm, setMappingForm] = useState({
     roomTypeId: '',
     externalRoomId: '',
@@ -31,7 +46,15 @@ export default function ChannelManagerPage() {
 
   const { data: channels, isLoading: loadingChannels } = useOtaChannels(propertyId || '');
   const { data: roomTypes = [] } = useRoomTypes(propertyId || '');
-  const { createChannel, createMapping, deleteMapping, updateChannel, pushARI, pullReservations } = useOtaMutation();
+  const {
+    createChannel,
+    createMapping,
+    deleteMapping,
+    updateChannel,
+    deleteChannel,
+    pushARI,
+    pullReservations,
+  } = useOtaMutation();
 
   const currentChannelId = selectedChannelId || channels?.[0]?.id;
   const { data: logs, isLoading: loadingLogs } = useOtaLogs(currentChannelId || '');
@@ -61,6 +84,94 @@ export default function ChannelManagerPage() {
       propertyId,
       dto: { isActive: !channel.isActive },
     });
+  };
+
+  const handleDisconnect = (channel: OtaChannel) => {
+    if (!propertyId) return;
+    updateChannel.mutate({
+      id: channel.id,
+      propertyId,
+      dto: { isActive: false },
+    });
+  };
+
+  const handleConfirmDeleteChannel = () => {
+    if (!channelToDelete || !propertyId) return;
+    const targetId = channelToDelete.id;
+    deleteChannel.mutate(
+      { id: targetId, propertyId },
+      {
+        onSuccess: () => {
+          if (selectedChannelId === targetId) {
+            setSelectedChannelId(null);
+          }
+          setChannelToDelete(null);
+        },
+      },
+    );
+  };
+
+  const handleSyncAll = async () => {
+    const activeChannexChannels = (channels || []).filter(
+      (c) => c.isActive && c.type === 'channex',
+    );
+    if (activeChannexChannels.length === 0) {
+      toast.info('Không có kênh Channex nào đang hoạt động để đồng bộ');
+      return;
+    }
+
+    setIsSyncingAll(true);
+    let successCount = 0;
+    let failureCount = 0;
+    let createdBookings = 0;
+    let updatedBookings = 0;
+
+    try {
+      for (const ch of activeChannexChannels) {
+        let chFailed = false;
+        try {
+          const pushRes = await otaService.pushARI(ch.id);
+          if (!pushRes.success) chFailed = true;
+        } catch {
+          chFailed = true;
+        }
+
+        try {
+          const pullRes = await otaService.pullReservations(ch.id);
+          createdBookings += pullRes.created || 0;
+          updatedBookings += pullRes.updated || 0;
+          if (!pullRes.success) chFailed = true;
+        } catch {
+          chFailed = true;
+        }
+
+        if (chFailed) failureCount += 1;
+        else successCount += 1;
+      }
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['ota-channels'] }),
+        queryClient.invalidateQueries({ queryKey: ['ota-logs'] }),
+        queryClient.invalidateQueries({ queryKey: ['bookings'] }),
+      ]);
+
+      const bookingSummary = `${createdBookings} đặt phòng mới, ${updatedBookings} cập nhật`;
+      if (failureCount === 0) {
+        toast.success(
+          `Đã đồng bộ toàn bộ ${successCount} kênh Channex (${bookingSummary})`,
+        );
+      } else if (successCount > 0) {
+        toast.warning(
+          `Đồng bộ xong ${successCount}/${activeChannexChannels.length} kênh (${bookingSummary}), ${failureCount} kênh có lỗi — xem Lịch sử Đồng bộ`,
+        );
+      } else {
+        toast.error(
+          `Đồng bộ thất bại trên ${failureCount} kênh Channex — xem Lịch sử Đồng bộ`,
+        );
+      }
+    } finally {
+      setIsSyncingAll(false);
+    }
   };
 
   const handlePushARI = (channel: { id: string }) => {
@@ -121,9 +232,14 @@ export default function ChannelManagerPage() {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <Button variant="outline" className="bg-gray-50 border-gray-200 text-gray-600">
-            <RefreshCcw className="mr-2 h-4 w-4" />
-            Đồng bộ toàn bộ
+          <Button
+            variant="outline"
+            className="bg-gray-50 border-gray-200 text-gray-600"
+            onClick={handleSyncAll}
+            disabled={isSyncingAll || loadingChannels}
+          >
+            <RefreshCcw className={`mr-2 h-4 w-4 ${isSyncingAll ? 'animate-spin' : ''}`} />
+            {isSyncingAll ? 'Đang đồng bộ...' : 'Đồng bộ toàn bộ'}
           </Button>
           <Button
             className="bg-blue-600 hover:bg-blue-700 text-white"
@@ -165,11 +281,15 @@ export default function ChannelManagerPage() {
                     setActiveTab('mappings');
                   }}
                   onConnect={() => handleToggleConnect(channel)}
+                  onDisconnect={handleDisconnect}
+                  onDelete={setChannelToDelete}
                   onEdit={setEditingChannel}
                   onPushARI={handlePushARI}
                   onPullReservations={handlePullReservations}
-                  isPushingARI={pushARI.isPending}
-                  isPullingReservations={pullReservations.isPending}
+                  isPushingARI={pushARI.isPending || isSyncingAll}
+                  isPullingReservations={pullReservations.isPending || isSyncingAll}
+                  isUpdating={updateChannel.isPending}
+                  isDeleting={deleteChannel.isPending}
                 />
               ))}
               {channels?.length === 0 && (
@@ -331,6 +451,35 @@ export default function ChannelManagerPage() {
         propertyId={propertyId || ''}
         isPending={updateChannel.isPending}
       />
+
+      <AlertDialog
+        open={!!channelToDelete}
+        onOpenChange={(open) => {
+          if (!open) setChannelToDelete(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Xóa kênh OTA</AlertDialogTitle>
+            <AlertDialogDescription>
+              Bạn có chắc muốn xóa kênh &quot;{channelToDelete?.name}&quot;? Các liên kết phòng và lịch sử đồng bộ thuộc kênh này sẽ bị xóa và không thể khôi phục.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteChannel.isPending}>Hủy</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={(e) => {
+                e.preventDefault();
+                handleConfirmDeleteChannel();
+              }}
+              disabled={deleteChannel.isPending}
+            >
+              {deleteChannel.isPending ? 'Đang xóa...' : 'Xóa kênh'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

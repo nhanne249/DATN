@@ -83,6 +83,15 @@ export interface ChannelHistoryItem {
   event: string;
   channel: string;
   result: string;
+  details?: Record<string, unknown> | null;
+}
+
+export interface ResponseTemplateItem {
+  id: string;
+  title: string;
+  content: string;
+  status: string;
+  updatedAt: string;
 }
 
 export interface RecurringExpenseItem {
@@ -91,6 +100,7 @@ export interface RecurringExpenseItem {
   interval: string;
   nextDueDate: string;
   amount: number;
+  isActive?: boolean;
   status: string;
 }
 
@@ -100,6 +110,7 @@ export interface EInvoiceItem {
   customerName: string;
   total: number;
   status: string;
+  source?: 'manual' | 'payment';
   createdAt: string;
 }
 
@@ -227,6 +238,11 @@ export const portalService = {
   bulkApplyRestrictions: (payload: { propertyId: string; ids: string[]; status: string }) =>
     axiosInstance.post('/dashboard/portal/channel-manager/restrictions/bulk-apply', payload),
 
+  deleteChannelRestriction: (id: string, propertyId: string) =>
+    axiosInstance.delete(`/dashboard/portal/channel-manager/restrictions/${id}`, {
+      params: { propertyId },
+    }),
+
   connectChannel: (payload: {
     propertyId: string;
     name: string;
@@ -248,6 +264,16 @@ export const portalService = {
     content: string;
   }) => axiosInstance.post('/dashboard/portal/channel-manager/messages/template', payload),
 
+  getMessageTemplates: (propertyId: string) =>
+    axiosInstance.get<ResponseTemplateItem[]>('/dashboard/portal/channel-manager/messages/templates', {
+      params: { propertyId },
+    }),
+
+  deleteMessageTemplate: (id: string, propertyId: string) =>
+    axiosInstance.delete(`/dashboard/portal/channel-manager/messages/templates/${id}`, {
+      params: { propertyId },
+    }),
+
   recalculateAllocation: (propertyId: string) =>
     axiosInstance.post('/dashboard/portal/channel-manager/allocation/recalculate', { propertyId }),
 
@@ -265,6 +291,16 @@ export const portalService = {
     title: string;
     content: string;
   }) => axiosInstance.post('/dashboard/portal/channel-manager/reviews/template', payload),
+
+  getReviewTemplates: (propertyId: string) =>
+    axiosInstance.get<ResponseTemplateItem[]>('/dashboard/portal/channel-manager/reviews/templates', {
+      params: { propertyId },
+    }),
+
+  deleteReviewTemplate: (id: string, propertyId: string) =>
+    axiosInstance.delete(`/dashboard/portal/channel-manager/reviews/templates/${id}`, {
+      params: { propertyId },
+    }),
 
   simulateDynamicPricing: (payload: { propertyId: string; percent?: number }) =>
     axiosInstance.post('/dashboard/portal/channel-manager/dynamic-pricing/simulate', payload),
@@ -291,12 +327,44 @@ export const portalService = {
     description?: string;
   }) => axiosInstance.post('/dashboard/portal/finance/recurring', payload),
 
+  updateRecurringExpense: (
+    id: string,
+    payload: {
+      propertyId: string;
+      title?: string;
+      amount?: number;
+      interval?: string;
+      nextDueDate?: string;
+      isActive?: boolean;
+    },
+  ) => axiosInstance.patch(`/dashboard/portal/finance/recurring/${id}`, payload),
+
+  deleteRecurringExpense: (id: string, propertyId: string) =>
+    axiosInstance.delete(`/dashboard/portal/finance/recurring/${id}`, {
+      params: { propertyId },
+    }),
+
   createEInvoice: (payload: {
     propertyId: string;
     customerName: string;
     total: number;
     bookingCode?: string;
   }) => axiosInstance.post('/dashboard/portal/finance/e-invoices', payload),
+
+  updateEInvoice: (
+    id: string,
+    payload: {
+      propertyId: string;
+      status?: 'Pending sign' | 'Issued' | 'Rejected';
+      customerName?: string;
+      total?: number;
+    },
+  ) => axiosInstance.patch(`/dashboard/portal/finance/e-invoices/${id}`, payload),
+
+  deleteEInvoice: (id: string, propertyId: string) =>
+    axiosInstance.delete(`/dashboard/portal/finance/e-invoices/${id}`, {
+      params: { propertyId },
+    }),
 
   syncEInvoices: (propertyId: string) =>
     axiosInstance.post('/dashboard/portal/finance/e-invoices/sync', { propertyId }),

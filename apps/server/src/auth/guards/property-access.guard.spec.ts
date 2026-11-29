@@ -1,4 +1,8 @@
-import { ExecutionContext, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ExecutionContext,
+  ForbiddenException,
+} from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { ROLE } from '../../user/enum/role';
 import { User } from '../../user/entities/user.entity';
@@ -22,7 +26,11 @@ function expressLikeRequest(url: string, extra: Record<string, unknown> = {}) {
       return Object.fromEntries(search.entries());
     },
   };
-  return Object.assign(Object.create(proto), { originalUrl: url, url, ...extra }) as Record<string, any>;
+  return Object.assign(Object.create(proto), {
+    originalUrl: url,
+    url,
+    ...extra,
+  }) as Record<string, any>;
 }
 
 describe('PropertyAccessGuard', () => {
@@ -74,39 +82,60 @@ describe('PropertyAccessGuard', () => {
       }),
     }) as ExecutionContext;
 
-  const staff = { id: 'user-1', role: ROLE.INTERNAL_USER, propertyId: PROPERTY_1 };
+  const staff = {
+    id: 'user-1',
+    role: ROLE.INTERNAL_USER,
+    propertyId: PROPERTY_1,
+  };
 
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
   it('allows access when propertyId in query matches user property', async () => {
-    const request = expressLikeRequest(`/api/bookings?propertyId=${PROPERTY_1}`, { user: staff, method: 'GET' });
+    const request = expressLikeRequest(
+      `/api/bookings?propertyId=${PROPERTY_1}`,
+      { user: staff, method: 'GET' },
+    );
 
     await expect(guard.canActivate(createContext(request))).resolves.toBe(true);
     expect(request.query.propertyId).toBe(PROPERTY_1);
   });
 
   it('injects the actor property into an Express 5 getter-based query when missing', async () => {
-    const request = expressLikeRequest('/api/bookings?status=confirmed', { user: staff, method: 'GET' });
+    const request = expressLikeRequest('/api/bookings?status=confirmed', {
+      user: staff,
+      method: 'GET',
+    });
 
     await expect(guard.canActivate(createContext(request))).resolves.toBe(true);
-    expect(request.query).toEqual({ status: 'confirmed', propertyId: PROPERTY_1 });
+    expect(request.query).toEqual({
+      status: 'confirmed',
+      propertyId: PROPERTY_1,
+    });
     // stays pinned on subsequent reads (the getter would otherwise re-parse the URL)
     expect(request.query.propertyId).toBe(PROPERTY_1);
   });
 
   it('treats an empty propertyId as missing and pins the actor property', async () => {
-    const request = expressLikeRequest('/api/bookings?propertyId=', { user: staff, method: 'GET' });
+    const request = expressLikeRequest('/api/bookings?propertyId=', {
+      user: staff,
+      method: 'GET',
+    });
 
     await expect(guard.canActivate(createContext(request))).resolves.toBe(true);
     expect(request.query.propertyId).toBe(PROPERTY_1);
   });
 
   it('blocks a query propertyId of another property', async () => {
-    const request = expressLikeRequest(`/api/bookings?propertyId=${PROPERTY_2}`, { user: staff, method: 'GET' });
+    const request = expressLikeRequest(
+      `/api/bookings?propertyId=${PROPERTY_2}`,
+      { user: staff, method: 'GET' },
+    );
 
-    await expect(guard.canActivate(createContext(request))).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      guard.canActivate(createContext(request)),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('blocks a foreign body propertyId even when the query propertyId is the actor own', async () => {
@@ -116,7 +145,9 @@ describe('PropertyAccessGuard', () => {
       body: { name: 'x', propertyId: PROPERTY_2 },
     });
 
-    await expect(guard.canActivate(createContext(request))).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      guard.canActivate(createContext(request)),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('blocks a non-string propertyId in the body', async () => {
@@ -126,7 +157,9 @@ describe('PropertyAccessGuard', () => {
       body: { propertyId: { $ne: null } },
     });
 
-    await expect(guard.canActivate(createContext(request))).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      guard.canActivate(createContext(request)),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('forces the actor property into the body of writes', async () => {
@@ -141,14 +174,19 @@ describe('PropertyAccessGuard', () => {
   });
 
   it('blocks /properties/:id of another property (route path based)', async () => {
-    const request = expressLikeRequest(`/api/properties/${PROPERTY_2}/settings`, {
-      user: staff,
-      method: 'GET',
-      route: { path: '/api/properties/:id/settings' },
-      params: { id: PROPERTY_2 },
-    });
+    const request = expressLikeRequest(
+      `/api/properties/${PROPERTY_2}/settings`,
+      {
+        user: staff,
+        method: 'GET',
+        route: { path: '/api/properties/:id/settings' },
+        params: { id: PROPERTY_2 },
+      },
+    );
 
-    await expect(guard.canActivate(createContext(request))).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      guard.canActivate(createContext(request)),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('allows /properties/:id of the actor own property', async () => {
@@ -164,10 +202,13 @@ describe('PropertyAccessGuard', () => {
   });
 
   it('lets a system admin through without rewriting the request', async () => {
-    const request = expressLikeRequest(`/api/bookings?propertyId=${PROPERTY_2}`, {
-      user: { id: 'admin-1', role: ROLE.ADMIN },
-      method: 'GET',
-    });
+    const request = expressLikeRequest(
+      `/api/bookings?propertyId=${PROPERTY_2}`,
+      {
+        user: { id: 'admin-1', role: ROLE.ADMIN },
+        method: 'GET',
+      },
+    );
 
     await expect(guard.canActivate(createContext(request))).resolves.toBe(true);
     expect(Object.prototype.hasOwnProperty.call(request, 'query')).toBe(false);
@@ -185,7 +226,9 @@ describe('PropertyAccessGuard', () => {
       params: { id: CHANNEL_2 },
     });
 
-    await expect(guard.canActivate(createContext(request))).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      guard.canActivate(createContext(request)),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('resolves property from POST /ota/mappings channelId in body', async () => {
@@ -204,33 +247,46 @@ describe('PropertyAccessGuard', () => {
 
   it('validates /bookings/service-usages/:id as a service usage, not a booking', async () => {
     usageQb.getRawOne.mockResolvedValue({ propertyId: PROPERTY_1 });
-    const request = expressLikeRequest(`/api/bookings/service-usages/${USAGE_1}`, {
-      user: staff,
-      method: 'PATCH',
-      route: { path: '/api/bookings/service-usages/:id' },
-      params: { id: USAGE_1 },
-      body: { quantity: 2 },
-    });
+    const request = expressLikeRequest(
+      `/api/bookings/service-usages/${USAGE_1}`,
+      {
+        user: staff,
+        method: 'PATCH',
+        route: { path: '/api/bookings/service-usages/:id' },
+        params: { id: USAGE_1 },
+        body: { quantity: 2 },
+      },
+    );
 
     await expect(guard.canActivate(createContext(request))).resolves.toBe(true);
-    expect(usageQb.where).toHaveBeenCalledWith('usage.id = :id', { id: USAGE_1 });
+    expect(usageQb.where).toHaveBeenCalledWith('usage.id = :id', {
+      id: USAGE_1,
+    });
     expect(bookingRepo.findOne).not.toHaveBeenCalled();
   });
 
   it('blocks a service usage of another property', async () => {
     usageQb.getRawOne.mockResolvedValue({ propertyId: PROPERTY_2 });
-    const request = expressLikeRequest(`/api/bookings/service-usages/${USAGE_1}`, {
-      user: staff,
-      method: 'DELETE',
-      route: { path: '/api/bookings/service-usages/:id' },
-      params: { id: USAGE_1 },
-    });
+    const request = expressLikeRequest(
+      `/api/bookings/service-usages/${USAGE_1}`,
+      {
+        user: staff,
+        method: 'DELETE',
+        route: { path: '/api/bookings/service-usages/:id' },
+        params: { id: USAGE_1 },
+      },
+    );
 
-    await expect(guard.canActivate(createContext(request))).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      guard.canActivate(createContext(request)),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('loads the actor property from the database when the token has none', async () => {
-    userRepo.findOne.mockResolvedValue({ id: 'user-1', propertyId: PROPERTY_1 });
+    userRepo.findOne.mockResolvedValue({
+      id: 'user-1',
+      propertyId: PROPERTY_1,
+    });
     const request = expressLikeRequest('/api/bookings', {
       user: { id: 'user-1', role: ROLE.INTERNAL_USER },
       method: 'GET',
@@ -238,5 +294,51 @@ describe('PropertyAccessGuard', () => {
 
     await expect(guard.canActivate(createContext(request))).resolves.toBe(true);
     expect(request.query.propertyId).toBe(PROPERTY_1);
+  });
+
+  describe('non-canonical ids (Postgres accepts them, the checks would skip them)', () => {
+    const hyphenless = PROPERTY_2.replace(/-/g, '');
+
+    it('refuses a route :id that is not a canonical UUID', async () => {
+      const request = expressLikeRequest(`/api/tasks/${hyphenless}`, {
+        user: staff,
+        method: 'DELETE',
+        route: { path: '/api/tasks/:id' },
+        params: { id: hyphenless },
+      });
+
+      await expect(
+        guard.canActivate(createContext(request)),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('refuses a braced id in a checked body field', async () => {
+      const request = expressLikeRequest('/api/tasks', {
+        user: staff,
+        method: 'POST',
+        route: { path: '/api/tasks' },
+        params: {},
+        body: { title: 'x', bookingId: `{${PROPERTY_2}}` },
+      });
+
+      await expect(guard.canActivate(createContext(request))).rejects.toThrow(
+        'bookingId must be a UUID',
+      );
+      expect(bookingRepo.findOne).not.toHaveBeenCalled();
+    });
+
+    it('still ignores empty / absent ids and routes without a resource check', async () => {
+      const request = expressLikeRequest('/api/rooms/types', {
+        user: staff,
+        method: 'GET',
+        route: { path: '/api/rooms/types' },
+        params: {},
+        body: { roomId: '' },
+      });
+
+      await expect(guard.canActivate(createContext(request))).resolves.toBe(
+        true,
+      );
+    });
   });
 });

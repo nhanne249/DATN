@@ -1,6 +1,13 @@
 import axiosInstance from '@/lib/axios';
 import { sumBy, toNumber } from '@/lib/format';
 
+/** A room sold (e.g. by an OTA) that has no physical room yet; its price already counts in the bill. */
+export interface UnassignedRoom {
+  roomTypeId?: string;
+  label: string;
+  nightly: number;
+}
+
 export interface Booking {
   id: string;
   code: string;
@@ -23,6 +30,8 @@ export interface Booking {
     idNumber: string;
   };
   bookingRooms?: BookingRoom[];
+  /** Rooms sold but not placed yet; their price already counts in the bill */
+  unassignedRooms?: UnassignedRoom[];
   serviceUsages?: BookingServiceUsage[];
   payments?: BookingPayment[];
   source?: string;
@@ -140,6 +149,8 @@ export interface UpdateBookingDto {
   status?: Booking['status'];
   roomId?: string;
   bookingRoomId?: string;
+  /** With roomId: add the room instead of replacing one (fills an unassigned room first) */
+  addRoom?: boolean;
   adults?: number;
   children?: number;
   infants?: number;
@@ -155,12 +166,15 @@ export interface CreatePaymentDto {
   notes?: string;
 }
 
-export interface CreateServiceUsageDto {
-  serviceName: string;
+/**
+ * A catalog service is referenced by id (names are not unique); a free-text name creates a new
+ * catalog service on the server.
+ */
+export type CreateServiceUsageDto = {
   quantity: number;
   priceAtBooking: number;
   notes?: string;
-}
+} & ({ serviceId: string; serviceName?: never } | { serviceName: string; serviceId?: never });
 
 export const bookingService = {
   /** startDate/endDate are 'yyyy-MM-dd'; returns every booking overlapping the range. */

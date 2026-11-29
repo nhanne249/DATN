@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
+import { useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import {
     Dialog,
@@ -20,18 +21,19 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import axiosInstance from '@/lib/axios';
 import { Expense, CreateExpenseDto } from '../types';
 
 interface ExpenseModalProps {
     isOpen: boolean;
     onClose: () => void;
-    onSubmit: (data: any) => void;
+    onSubmit: (data: CreateExpenseDto) => void;
     expense?: Expense | null;
     propertyId: string;
     isPending?: boolean;
 }
 
-const CATEGORIES = [
+const DEFAULT_CATEGORIES = [
     'Lương & Thưởng',
     'Điện nước',
     'Giặt ủi',
@@ -50,6 +52,32 @@ export function ExpenseModal({
     propertyId,
     isPending,
 }: ExpenseModalProps) {
+    const { data: fetchedCategories = [] } = useQuery({
+        queryKey: ['settings-categories', propertyId, 'expense'],
+        queryFn: async () => {
+            const res = await axiosInstance.get('/settings/categories', {
+                params: { propertyId, type: 'expense' },
+            });
+            const data: unknown = res.data;
+            const list = Array.isArray(data)
+                ? data
+                : ((data as { data?: unknown[] } | null)?.data ?? []);
+            return list
+                .filter((c: any) => !c?.type || c.type === 'expense')
+                .map((c: any) => String(c?.name || '').trim())
+                .filter(Boolean);
+        },
+        enabled: !!propertyId && isOpen,
+    });
+
+    const categories = useMemo(() => {
+        const base = fetchedCategories.length > 0 ? fetchedCategories : DEFAULT_CATEGORIES;
+        if (expense?.category && !base.includes(expense.category)) {
+            return [expense.category, ...base];
+        }
+        return base;
+    }, [fetchedCategories, expense?.category]);
+
     const { register, handleSubmit, reset, setValue, watch } = useForm<CreateExpenseDto>({
         defaultValues: {
             title: '',
@@ -58,41 +86,60 @@ export function ExpenseModal({
             amount: 0,
             date: format(new Date(), 'yyyy-MM-dd'),
             isRecurring: false,
+            recurringInterval: 'monthly',
             propertyId,
         },
     });
 
+    const category = watch('category');
     const isRecurring = watch('isRecurring');
+    const recurringInterval = watch('recurringInterval');
 
     useEffect(() => {
+        if (!isOpen) return;
+        const fallbackCategory = categories[0] || 'Khác';
         if (expense) {
             reset({
-                ...expense,
-                date: format(new Date(expense.date), 'yyyy-MM-dd'),
+                title: expense.title || '',
+                category: expense.category || fallbackCategory,
+                description: expense.description || '',
+                amount: Number(expense.amount) || 0,
+                date: expense.date ? format(new Date(expense.date), 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'),
+                isRecurring: Boolean(expense.isRecurring),
+                recurringInterval: expense.recurringInterval || 'monthly',
                 recurringEndDate: expense.recurringEndDate
                     ? format(new Date(expense.recurringEndDate), 'yyyy-MM-dd')
                     : undefined,
+                propertyId,
             });
         } else {
             reset({
                 title: '',
-                category: 'Khác',
+                category: categories.includes('Khác') ? 'Khác' : fallbackCategory,
                 description: '',
                 amount: 0,
                 date: format(new Date(), 'yyyy-MM-dd'),
                 isRecurring: false,
+                recurringInterval: 'monthly',
+                recurringEndDate: undefined,
                 propertyId,
             });
         }
-    }, [expense, reset, propertyId]);
+    }, [expense, reset, propertyId, isOpen, categories]);
 
     const onFormSubmit = (data: CreateExpenseDto) => {
-        onSubmit(data);
+        const payload: CreateExpenseDto = {
+            ...data,
+            propertyId,
+            recurringInterval: data.isRecurring ? (data.recurringInterval || 'monthly') : undefined,
+            recurringEndDate: data.isRecurring && data.recurringEndDate ? data.recurringEndDate : undefined,
+        };
+        onSubmit(payload);
     };
 
     return (
         <Dialog open={isOpen} onOpenChange={onClose}>
-            <DialogContent className="bg-gray-50 border-gray-200 text-white sm:max-w-[500px]">
+            <DialogContent className="bg-gray-50 border-gray-200 text-gray-900 sm:max-w-[500px]">
                 <DialogHeader>
                     <DialogTitle>{expense ? 'Cập nhật phiếu chi' : 'Tạo phiếu chi mới'}</DialogTitle>
                 </DialogHeader>
@@ -101,14 +148,14 @@ export function ExpenseModal({
                         <div className="space-y-2">
                             <Label htmlFor="category">Hạng mục</Label>
                             <Select
-                                onValueChange={(val) => setValue('category', val)}
-                                defaultValue={expense?.category || 'Khác'}
+                                value={category || 'Khác'}
+                                onValueChange={(val) => setValue('category', val, { shouldDirty: true })}
                             >
                                 <SelectTrigger className="bg-white border-gray-200">
                                     <SelectValue placeholder="Chọn hạng mục" />
                                 </SelectTrigger>
-                                <SelectContent className="bg-gray-50 border-gray-200">
-                                    {CATEGORIES.map((cat) => (
+                                <SelectContent className="bg-white border-gray-200">
+                                    {categories.map((cat) => (
                                         <SelectItem key={cat} value={cat}>
                                             {cat}
                                         </SelectItem>
@@ -172,13 +219,13 @@ export function ExpenseModal({
                             <div className="space-y-2">
                                 <Label>Chu kỳ</Label>
                                 <Select
-                                    onValueChange={(val) => setValue('recurringInterval', val)}
-                                    defaultValue={expense?.recurringInterval || 'monthly'}
+                                    value={recurringInterval || 'monthly'}
+                                    onValueChange={(val) => setValue('recurringInterval', val, { shouldDirty: true })}
                                 >
                                     <SelectTrigger className="bg-white border-gray-200">
                                         <SelectValue />
                                     </SelectTrigger>
-                                    <SelectContent className="bg-gray-50 border-gray-200">
+                                    <SelectContent className="bg-white border-gray-200">
                                         <SelectItem value="daily">Hàng ngày</SelectItem>
                                         <SelectItem value="weekly">Hàng tuần</SelectItem>
                                         <SelectItem value="monthly">Hàng tháng</SelectItem>

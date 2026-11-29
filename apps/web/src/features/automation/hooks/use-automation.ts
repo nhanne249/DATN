@@ -28,11 +28,57 @@ export const useAutomation = (propertyId: string) => {
     },
   });
 
+  const updateTemplateMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: Partial<EmailTemplate> }) =>
+      automationService.updateTemplate(id, data, propertyId || undefined),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['automation-templates', propertyId] });
+      toast.success('Đã cập nhật mẫu email thành công!');
+    },
+    onError: (error: any) => {
+      toast.error(`Lỗi: ${error.message}`);
+    },
+  });
+
+  const deleteTemplateMutation = useMutation({
+    mutationFn: (id: string) => automationService.deleteTemplate(id, propertyId || undefined),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['automation-templates', propertyId] });
+      toast.success('Đã xóa mẫu email!');
+    },
+    onError: (error: any) => {
+      toast.error(`Lỗi: ${error.message}`);
+    },
+  });
+
   const createFlowMutation = useMutation({
     mutationFn: (data: Partial<AutomationFlow>) => automationService.createFlow(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['automation-flows', propertyId] });
       toast.success('Đã tạo quy trình tự động thành công!');
+    },
+    onError: (error: any) => {
+      toast.error(`Lỗi: ${error.message}`);
+    },
+  });
+
+  const updateFlowMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: Partial<AutomationFlow> }) =>
+      automationService.updateFlow(id, data, propertyId || undefined),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['automation-flows', propertyId] });
+      toast.success('Đã cập nhật quy trình tự động!');
+    },
+    onError: (error: any) => {
+      toast.error(`Lỗi: ${error.message}`);
+    },
+  });
+
+  const deleteFlowMutation = useMutation({
+    mutationFn: (id: string) => automationService.deleteFlow(id, propertyId || undefined),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['automation-flows', propertyId] });
+      toast.success('Đã xóa quy trình tự động!');
     },
     onError: (error: any) => {
       toast.error(`Lỗi: ${error.message}`);
@@ -45,8 +91,16 @@ export const useAutomation = (propertyId: string) => {
     flows: flowsQuery.data || [],
     isLoadingFlows: flowsQuery.isLoading,
     createTemplate: createTemplateMutation.mutateAsync,
+    updateTemplate: updateTemplateMutation.mutateAsync,
+    deleteTemplate: deleteTemplateMutation.mutateAsync,
     createFlow: createFlowMutation.mutateAsync,
+    updateFlow: updateFlowMutation.mutateAsync,
+    deleteFlow: deleteFlowMutation.mutateAsync,
     isCreatingTemplate: createTemplateMutation.isPending,
+    isUpdatingTemplate: updateTemplateMutation.isPending,
+    isDeletingTemplate: deleteTemplateMutation.isPending,
     isCreatingFlow: createFlowMutation.isPending,
+    isUpdatingFlow: updateFlowMutation.isPending,
+    isDeletingFlow: deleteFlowMutation.isPending,
   };
 };

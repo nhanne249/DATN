@@ -161,9 +161,16 @@ export default function PermissionsPage() {
 
   // Refetch whenever the active property changes; ignore responses for a previous property.
   useEffect(() => {
+    if (!activePropertyId) {
+      setCustomRoles([]);
+      setCustomModules({});
+      setLoadedFor(activePropertyId);
+      return;
+    }
+
     let stale = false;
     permissionService
-      .getCustomRoles(activePropertyId || undefined)
+      .getCustomRoles(activePropertyId)
       .then((customRes) => {
         if (stale) return;
         setCustomRoles(customRes.data);
@@ -193,7 +200,7 @@ export default function PermissionsPage() {
     setCustomModules((prev) => ({ ...prev, [roleId]: updated }));
     setCustomSaving((prev) => ({ ...prev, [roleId]: true }));
     try {
-      await permissionService.updateCustomRole(roleId, { modules: updated });
+      await permissionService.updateCustomRole(roleId, { modules: updated }, activePropertyId || undefined);
       setCustomRoles((prev) =>
         prev.map((cr) => (cr.id === roleId ? { ...cr, modules: updated } : cr))
       );
@@ -210,21 +217,28 @@ export default function PermissionsPage() {
     setDialogSaving(true);
     try {
       if (editingRole) {
-        const res = await permissionService.updateCustomRole(editingRole.id, {
-          name: data.name,
-          modules: data.modules,
-        });
+        const res = await permissionService.updateCustomRole(
+          editingRole.id,
+          {
+            name: data.name,
+            modules: data.modules,
+          },
+          activePropertyId || undefined,
+        );
         setCustomRoles((prev) =>
           prev.map((cr) => (cr.id === editingRole.id ? res.data : cr))
         );
         setCustomModules((prev) => ({ ...prev, [editingRole.id]: res.data.modules }));
         toast.success('Đã cập nhật vai trò');
       } else {
-        const res = await permissionService.createCustomRole({
-          name: data.name,
-          baseRole: 'internal_user',
-          modules: data.modules,
-        });
+        const res = await permissionService.createCustomRole(
+          {
+            name: data.name,
+            baseRole: 'internal_user',
+            modules: data.modules,
+          },
+          activePropertyId || undefined,
+        );
         setCustomRoles((prev) => [...prev, res.data]);
         setCustomModules((prev) => ({ ...prev, [res.data.id]: res.data.modules }));
         toast.success('Đã tạo vai trò mới');
@@ -243,7 +257,7 @@ export default function PermissionsPage() {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await permissionService.deleteCustomRole(deleteTarget.id);
+      await permissionService.deleteCustomRole(deleteTarget.id, activePropertyId || undefined);
       setCustomRoles((prev) => prev.filter((cr) => cr.id !== deleteTarget.id));
       setCustomModules((prev) => {
         const next = { ...prev };
@@ -274,6 +288,7 @@ export default function PermissionsPage() {
         </div>
         <Button
           size="sm"
+          disabled={!activePropertyId}
           onClick={() => {
             setEditingRole(null);
             setDialogOpen(true);
@@ -299,7 +314,12 @@ export default function PermissionsPage() {
           <CardTitle className="text-base text-gray-900">Danh sách vai trò & Quyền hạn</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          {loading ? (
+          {!activePropertyId ? (
+            <div className="flex flex-col items-center justify-center py-12 text-gray-500">
+              <Shield className="h-10 w-10 text-gray-300 mb-2" />
+              <p className="text-sm">Vui lòng chọn khách sạn để cấu hình phân quyền.</p>
+            </div>
+          ) : loading ? (
             <div className="flex items-center justify-center py-16 text-gray-400">
               <RefreshCw className="mr-2 h-5 w-5 animate-spin" />
               Đang tải...

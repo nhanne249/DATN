@@ -13,6 +13,8 @@ import {
   MinibarTransactionType,
 } from '../minibar/entities/minibar-transaction.entity';
 import { LaundryStatus } from '../laundry/entities/laundry-order.entity';
+import { Room, RoomStatus } from '../room/entities/room.entity';
+import { TaskType } from '../task/entities/task.entity';
 import { RentalStatus } from '../rental/entities/vehicle-rental.entity';
 import {
   addBookingCharge,
@@ -28,13 +30,15 @@ type ExtraEntity = 'MinibarTransaction' | 'LaundryOrder' | 'VehicleRental';
 
 type Scenario = {
   booking?: Partial<Booking> | null;
-  lockedRooms?: Array<{ id: string; roomNumber: string }>;
+  lockedRooms?: Array<{ id: string; roomNumber: string; status?: RoomStatus }>;
   busyRoomIds?: string[];
   bookingRooms?: Array<Partial<BookingRoom>>;
   serviceTotal?: number;
   paidTotal?: number;
   /** Σ minibar / laundry / rental charges returned by the extra-charge queries */
   extras?: Partial<Record<ExtraEntity, number>>;
+  /** Rooms with an open housekeeping task */
+  dirtyRoomIds?: string[];
 };
 
 const vn = (local: string) => new Date(`${local}+07:00`);
@@ -60,10 +64,24 @@ describe('BookingService', () => {
     qb.getOne = jest.fn(() =>
       Promise.resolve(scenario.booking ? { ...scenario.booking } : null),
     );
-    qb.getMany = jest.fn(() => Promise.resolve(scenario.lockedRooms ?? []));
+    // lockPropertyRooms: honour the `room.id IN (:...roomIds)` filter
+    qb.getMany = jest.fn(() => {
+      const calls = qb.andWhere.mock.calls as Array<[string, unknown?]>;
+      const filter = calls.find(([clause]) =>
+        clause.startsWith('room.id IN'),
+      )?.[1] as { roomIds: string[] } | undefined;
+      const rooms = scenario.lockedRooms ?? [];
+      return Promise.resolve(
+        filter ? rooms.filter((r) => filter.roomIds.includes(r.id)) : rooms,
+      );
+    });
     qb.getRawMany = jest.fn(() =>
       Promise.resolve(
-        (scenario.busyRoomIds ?? []).map((roomId) => ({ roomId })),
+        (
+          (entityName === 'Task'
+            ? scenario.dirtyRoomIds
+            : scenario.busyRoomIds) ?? []
+        ).map((roomId) => ({ roomId })),
       ),
     );
     qb.getRawOne = jest.fn(() => {
@@ -94,7 +112,7 @@ describe('BookingService', () => {
       }
       return Promise.resolve([]);
     }),
-    findOne: jest.fn(() => Promise.resolve(null)),
+    findOne: jest.fn((): Promise<unknown> => Promise.resolve(null)),
     exists: jest.fn(() => Promise.resolve(true)),
     count: jest.fn(() => Promise.resolve(0)),
     create: jest.fn((_entity: unknown, value: Record<string, unknown>) => ({
@@ -150,6 +168,19 @@ describe('BookingService', () => {
     }).compile();
     service = module.get(BookingService);
   });
+
+  /** BookingRoom queries with a date-overlap clause, i.e. availability checks. */
+  const availabilityQueries = () =>
+    manager.createQueryBuilder.mock.calls.flatMap(([entity], i) => {
+      if (entity !== (BookingRoom as unknown)) return [];
+      const qb = manager.createQueryBuilder.mock.results[i]?.value as
+        | Record<string, jest.Mock>
+        | undefined;
+      const overlaps = qb?.andWhere.mock.calls.some(([clause]) =>
+        String(clause).includes('b.checkIn < :checkOut'),
+      );
+      return overlaps ? [qb] : [];
+    });
 
   const savedOf = (entityName: string) =>
     manager.create.mock.calls
@@ -209,6 +240,21 @@ describe('BookingService', () => {
       expect(savedOf('BookingRoom')).toEqual([
         { bookingId: 'new-id', roomId: 'room-101', priceAtBooking: 500000 },
       ]);
+      expect(
+        manager.update.mock.calls.filter(([entity]) => entity === Room),
+      ).toEqual([]);
+    });
+
+    it('occupies the rooms of a walk-in created as CHECKED_IN', async () => {
+      scenario.lockedRooms = [
+        { id: 'room-101', roomNumber: '101', status: RoomStatus.CLEANING },
+      ];
+
+      await service.create({ ...dto, status: BookingStatus.CHECKED_IN });
+
+      expect(manager.update).toHaveBeenCalledWith(Room, expect.anything(), {
+        status: RoomStatus.OCCUPIED,
+      });
     });
   });
 
@@ -271,10 +317,7 @@ describe('BookingService', () => {
         status: BookingStatus.CHECKED_OUT,
         actualCheckOut: expect.any(Date),
       });
-      const busyQueries = manager.createQueryBuilder.mock.calls.filter(
-        ([entity]) => entity === BookingRoom,
-      );
-      expect(busyQueries).toHaveLength(0);
+      expect(availabilityQueries()).toHaveLength(0);
     });
 
     it('keeps minibar, laundry and rental charges in the total on early checkout', async () => {
@@ -323,6 +366,162 @@ describe('BookingService', () => {
       ).rejects.toThrow('Room 101 is already booked');
     });
 
+    it('records a late checkout even when the room is booked right after', async () => {
+      scenario.booking = { ...checkedIn };
+      scenario.bookingRooms = [
+        { id: 'br-1', roomId: 'room-101', priceAtBooking: 500000 },
+      ];
+      scenario.lockedRooms = [{ id: 'room-101', roomNumber: '101' }];
+      scenario.busyRoomIds = ['room-101'];
+
+      await service.update('booking-1', {
+        status: BookingStatus.CHECKED_OUT,
+        checkOut: vn('2026-11-05T14:30:00').toISOString(),
+      });
+
+      expect(availabilityQueries()).toHaveLength(0);
+      const savedBooking = manager.save.mock.calls.find(
+        ([entity]) => entity === Booking,
+      )?.[1] as Partial<Booking>;
+      expect(savedBooking.status).toBe(BookingStatus.CHECKED_OUT);
+    });
+
+    it('checks a mid-stay room move from now on, not over the nights already spent', async () => {
+      jest.useFakeTimers({ now: vn('2026-11-03T15:00:00') });
+      try {
+        scenario.booking = { ...checkedIn };
+        scenario.bookingRooms = [
+          { id: 'br-1', roomId: 'room-101', priceAtBooking: 500000 },
+        ];
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.OCCUPIED },
+          { id: 'room-102', roomNumber: '102', status: RoomStatus.AVAILABLE },
+        ];
+
+        await service.update('booking-1', { roomId: 'room-102' });
+
+        const queries = availabilityQueries();
+        expect(queries).toHaveLength(1);
+        expect(queries[0]?.andWhere).toHaveBeenCalledWith(
+          'b.checkOut > :checkIn',
+          {
+            checkIn: vn('2026-11-03T15:00:00'),
+          },
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('addRoom places a sold-but-unassigned room at its sold price', async () => {
+      scenario.booking = {
+        ...checkedIn,
+        status: BookingStatus.CONFIRMED,
+        unassignedRooms: [
+          { roomTypeId: 'rt-dlx', label: 'Deluxe', nightly: 700000 },
+        ],
+      };
+      scenario.bookingRooms = [
+        { id: 'br-1', roomId: 'room-101', priceAtBooking: 500000 },
+      ];
+      scenario.lockedRooms = [
+        { id: 'room-101', roomNumber: '101' },
+        { id: 'room-102', roomNumber: '102' },
+      ];
+      manager.findOne.mockResolvedValueOnce({
+        id: 'room-102',
+        roomTypeId: 'rt-dlx',
+        roomType: { basePrice: 900000 },
+      });
+
+      await service.update('booking-1', { roomId: 'room-102', addRoom: true });
+
+      expect(savedOf('BookingRoom')).toEqual([
+        { bookingId: 'booking-1', roomId: 'room-102', priceAtBooking: 700000 },
+      ]);
+      const savedBooking = manager.save.mock.calls.find(
+        ([entity]) => entity === Booking,
+      )?.[1] as Partial<Booking>;
+      expect(savedBooking.unassignedRooms).toEqual([]);
+      // the existing room is untouched: no reassignment
+      expect(
+        manager.save.mock.calls.filter(([entity]) => entity === BookingRoom),
+      ).toEqual([]);
+    });
+
+    it('only checks the added nights when a stay is extended', async () => {
+      scenario.booking = { ...checkedIn };
+      scenario.bookingRooms = [
+        { id: 'br-1', roomId: 'room-101', priceAtBooking: 500000 },
+      ];
+      scenario.lockedRooms = [{ id: 'room-101', roomNumber: '101' }];
+
+      await service.update('booking-1', {
+        checkOut: vn('2026-11-06T12:00:00').toISOString(),
+      });
+
+      const queries = availabilityQueries();
+      expect(queries).toHaveLength(1);
+      expect(queries[0]?.andWhere).toHaveBeenCalledWith(
+        'b.checkOut > :checkIn',
+        {
+          checkIn: checkedIn.checkOut,
+        },
+      );
+      expect(queries[0]?.andWhere).toHaveBeenCalledWith(
+        'b.checkIn < :checkOut',
+        {
+          checkOut: vn('2026-11-06T12:00:00'),
+        },
+      );
+    });
+
+    it('bills a room added to an in-house stay for the remaining nights only', async () => {
+      jest.useFakeTimers({ now: vn('2026-11-03T15:00:00') });
+      try {
+        scenario.booking = { ...checkedIn, unassignedRooms: [] };
+        scenario.bookingRooms = [
+          { id: 'br-1', roomId: 'room-101', priceAtBooking: 500000 },
+        ];
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.OCCUPIED },
+          { id: 'room-102', roomNumber: '102', status: RoomStatus.AVAILABLE },
+        ];
+        manager.findOne.mockResolvedValueOnce({
+          id: 'room-102',
+          roomTypeId: 'rt-std',
+          roomType: { basePrice: 1000000 },
+        });
+
+        await service.update('booking-1', {
+          roomId: 'room-102',
+          addRoom: true,
+        });
+
+        // 4-night stay, room used for the last 2 nights: 2 × 1M spread over 4 nights
+        expect(savedOf('BookingRoom')).toEqual([
+          {
+            bookingId: 'booking-1',
+            roomId: 'room-102',
+            priceAtBooking: 500000,
+          },
+        ]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('rejects addRoom combined with bookingRoomId', async () => {
+      scenario.booking = { ...checkedIn };
+      await expect(
+        service.update('booking-1', {
+          roomId: 'room-102',
+          bookingRoomId: 'br-1',
+          addRoom: true,
+        }),
+      ).rejects.toThrow('addRoom needs roomId');
+    });
+
     it('assigns a first room at the room type base price', async () => {
       scenario.booking = {
         ...checkedIn,
@@ -359,6 +558,123 @@ describe('BookingService', () => {
       await expect(
         service.update('booking-1', { notes: 'x' }, 'property-2'),
       ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    describe('room statuses', () => {
+      const roomStatusUpdates = () =>
+        manager.update.mock.calls
+          .filter(([entity]) => entity === Room)
+          .map(([, , values]) => (values as { status: RoomStatus }).status);
+
+      beforeEach(() => {
+        scenario.bookingRooms = [
+          { id: 'br-1', roomId: 'room-101', priceAtBooking: 500000 },
+        ];
+      });
+
+      it('marks the rooms OCCUPIED on check-in', async () => {
+        scenario.booking = { ...checkedIn, status: BookingStatus.CONFIRMED };
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.AVAILABLE },
+        ];
+        await service.update('booking-1', { status: BookingStatus.CHECKED_IN });
+        expect(roomStatusUpdates()).toEqual([RoomStatus.OCCUPIED]);
+      });
+
+      it('refuses to check in to a room under maintenance', async () => {
+        scenario.booking = { ...checkedIn, status: BookingStatus.CONFIRMED };
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.MAINTENANCE },
+        ];
+        await expect(
+          service.update('booking-1', { status: BookingStatus.CHECKED_IN }),
+        ).rejects.toThrow('room 101 is under maintenance');
+      });
+
+      it('refuses a room another checked-in booking still holds', async () => {
+        scenario.booking = { ...checkedIn, status: BookingStatus.CONFIRMED };
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.OCCUPIED },
+        ];
+        scenario.busyRoomIds = ['room-101'];
+        await expect(
+          service.update('booking-1', { status: BookingStatus.CHECKED_IN }),
+        ).rejects.toThrow('Room 101 is still occupied');
+      });
+
+      it('sends the rooms to housekeeping on checkout', async () => {
+        scenario.booking = { ...checkedIn };
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.OCCUPIED },
+        ];
+        await service.update('booking-1', {
+          status: BookingStatus.CHECKED_OUT,
+        });
+        expect(roomStatusUpdates()).toEqual([RoomStatus.CLEANING]);
+        expect(savedOf('Task')).toEqual([
+          expect.objectContaining({
+            roomId: 'room-101',
+            bookingId: 'booking-1',
+            type: TaskType.HOUSEKEEPING,
+          }),
+        ]);
+      });
+
+      it('frees the rooms when the check-in is undone', async () => {
+        scenario.booking = { ...checkedIn };
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.OCCUPIED },
+        ];
+        await service.update('booking-1', { status: BookingStatus.CONFIRMED });
+        expect(roomStatusUpdates()).toEqual([RoomStatus.AVAILABLE]);
+        expect(savedOf('Task')).toEqual([]);
+      });
+
+      it('puts a dirty room back to CLEANING when the check-in is undone', async () => {
+        scenario.booking = { ...checkedIn };
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.OCCUPIED },
+        ];
+        scenario.dirtyRoomIds = ['room-101'];
+        await service.update('booking-1', { status: BookingStatus.CONFIRMED });
+        expect(roomStatusUpdates()).toEqual([RoomStatus.CLEANING]);
+      });
+
+      it('moves a checked-in guest: new room OCCUPIED, old room cleaned', async () => {
+        scenario.booking = { ...checkedIn };
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.OCCUPIED },
+          { id: 'room-102', roomNumber: '102', status: RoomStatus.AVAILABLE },
+        ];
+        await service.update('booking-1', { roomId: 'room-102' });
+        expect(roomStatusUpdates()).toEqual([
+          RoomStatus.OCCUPIED,
+          RoomStatus.CLEANING,
+        ]);
+        expect(savedOf('Task')).toEqual([
+          expect.objectContaining({ roomId: 'room-101' }),
+        ]);
+      });
+
+      it('refuses to move a checked-in guest into an occupied room', async () => {
+        scenario.booking = { ...checkedIn };
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.OCCUPIED },
+          { id: 'room-102', roomNumber: '102', status: RoomStatus.OCCUPIED },
+        ];
+        await expect(
+          service.update('booking-1', { roomId: 'room-102' }),
+        ).rejects.toThrow('Cannot move the guest to room 102');
+      });
+
+      it('leaves room statuses alone for bookings that are not in house', async () => {
+        scenario.booking = { ...checkedIn, status: BookingStatus.CONFIRMED };
+        scenario.lockedRooms = [
+          { id: 'room-101', roomNumber: '101', status: RoomStatus.AVAILABLE },
+        ];
+        await service.update('booking-1', { status: BookingStatus.CANCELLED });
+        expect(roomStatusUpdates()).toEqual([]);
+      });
     });
   });
 

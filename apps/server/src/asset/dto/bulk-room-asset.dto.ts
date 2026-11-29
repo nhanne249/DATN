@@ -1,22 +1,15 @@
 import { ApiProperty } from '@nestjs/swagger';
-import {
-  IsString,
-  IsNotEmpty,
-  IsArray,
-  ValidateNested,
-} from 'class-validator';
+import { IsUUID, IsArray, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { CreateRoomAssetDto } from './create-room-asset.dto';
 
 export class BulkRoomAssetDto {
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsUUID()
   roomId: string;
 
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsUUID()
   propertyId: string;
 
   @ApiProperty({ type: [CreateRoomAssetDto] })

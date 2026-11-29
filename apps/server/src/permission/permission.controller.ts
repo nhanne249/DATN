@@ -13,13 +13,14 @@ import {
   ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
+import { ApiTags, ApiBearerAuth, ApiOperation, ApiBody } from '@nestjs/swagger';
 import {
-  ApiTags,
-  ApiBearerAuth,
-  ApiOperation,
-  ApiBody,
-} from '@nestjs/swagger';
-import { IsArray, IsOptional, IsString, Length, ValidateNested } from 'class-validator';
+  IsArray,
+  IsOptional,
+  IsString,
+  Length,
+  ValidateNested,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 import { PermissionService } from './permission.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -51,6 +52,10 @@ class CreateCustomRoleDto {
   description?: string;
 
   @IsOptional()
+  @IsString()
+  propertyId?: string;
+
+  @IsOptional()
   @IsArray()
   @IsString({ each: true })
   modules?: string[];
@@ -73,6 +78,10 @@ class UpdateCustomRoleDto {
   description?: string;
 
   @IsOptional()
+  @IsString()
+  propertyId?: string;
+
+  @IsOptional()
   @IsArray()
   @IsString({ each: true })
   modules?: string[];
@@ -89,6 +98,10 @@ class AssignCustomRoleDto {
   @IsOptional()
   @IsString()
   customRoleId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  propertyId?: string;
 }
 
 // ── Controller ────────────────────────────────────────────────────────────────
@@ -96,7 +109,7 @@ class AssignCustomRoleDto {
 @ApiTags('Permissions')
 @Controller('permissions')
 export class PermissionController {
-  constructor(private readonly permissionService: PermissionService) { }
+  constructor(private readonly permissionService: PermissionService) {}
 
   // ── Resources ────────────────────────────────────────────────────────────
 
@@ -122,7 +135,10 @@ export class PermissionController {
   @Roles(ROLE.ADMIN)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update a permission resource' })
-  updateResource(@Param('id') id: string, @Body() dto: { name?: string; type?: string; isActive?: boolean }) {
+  updateResource(
+    @Param('id') id: string,
+    @Body() dto: { name?: string; type?: string; isActive?: boolean },
+  ) {
     return this.permissionService.updateResource(id, dto);
   }
 
@@ -159,7 +175,10 @@ export class PermissionController {
   @Roles(ROLE.ADMIN)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update a permission action' })
-  updateAction(@Param('id') id: string, @Body() dto: { name?: string; isActive?: boolean }) {
+  updateAction(
+    @Param('id') id: string,
+    @Body() dto: { name?: string; isActive?: boolean },
+  ) {
     return this.permissionService.updateAction(id, dto);
   }
 
@@ -178,7 +197,9 @@ export class PermissionController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(ROLE.ADMIN)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Get the full permission matrix (roles × resources × actions)' })
+  @ApiOperation({
+    summary: 'Get the full permission matrix (roles × resources × actions)',
+  })
   getMatrix() {
     return this.permissionService.getFullPermissionMatrix();
   }
@@ -193,7 +214,11 @@ export class PermissionController {
     @Param('resourceId') resourceId: string,
     @Body() dto: { actionIds: string[] },
   ) {
-    return this.permissionService.updateRolePermission(roleId, resourceId, dto.actionIds);
+    return this.permissionService.updateRolePermission(
+      roleId,
+      resourceId,
+      dto.actionIds,
+    );
   }
 
   @Put('matrix/:roleId')
@@ -205,22 +230,46 @@ export class PermissionController {
     @Param('roleId') roleId: string,
     @Body() dto: { permissions: { resourceId: string; actionIds: string[] }[] },
   ) {
-    return this.permissionService.bulkUpdateRolePermissions(roleId, dto.permissions);
+    return this.permissionService.bulkUpdateRolePermissions(
+      roleId,
+      dto.permissions,
+    );
   }
 
   // ── My Permissions ───────────────────────────────────────────────────────
   @Get('me')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Get my effective permissions (page + entity + action)' })
+  @ApiOperation({
+    summary: 'Get my effective permissions (page + entity + action)',
+  })
   async getMyPermissions(@Request() req: RequestWithUser) {
     const { id, role } = req.user;
-    const roleCodes = await this.permissionService.getEffectiveRoleCodes(id, role);
-    const permissions = await this.permissionService.getPermissionsForRoles(roleCodes);
+    const roleCodes = await this.permissionService.getEffectiveRoleCodes(
+      id,
+      role,
+    );
+    const permissions =
+      await this.permissionService.getPermissionsForRoles(roleCodes);
     return { role, permissions };
   }
 
   // ── Custom Roles ─────────────────────────────────────────────────────────
+
+  /** Custom roles act on the caller's own property; only a system admin may pick one via query/body. */
+  private resolveTargetPropertyId(
+    req: RequestWithUser,
+    requestedPropertyId?: string,
+  ): string {
+    const propertyId =
+      req.user.role === ROLE.ADMIN
+        ? requestedPropertyId || req.user.propertyId
+        : req.user.propertyId;
+    if (!propertyId) {
+      throw new ForbiddenException('No property associated with this account');
+    }
+    return propertyId;
+  }
 
   @Get('custom-roles')
   @UseGuards(JwtAuthGuard, RolesGuard, PermissionGuard)
@@ -228,9 +277,11 @@ export class PermissionController {
   @RequirePermission('entity.permission', 'view')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'List custom roles for current property' })
-  getCustomRoles(@Request() req: RequestWithUser, @Query('propertyId') queryPropertyId?: string) {
-    const propertyId = req.user.propertyId || queryPropertyId;
-    if (!propertyId) throw new ForbiddenException('No property associated with this account');
+  getCustomRoles(
+    @Request() req: RequestWithUser,
+    @Query('propertyId') queryPropertyId?: string,
+  ) {
+    const propertyId = this.resolveTargetPropertyId(req, queryPropertyId);
     return this.permissionService.getCustomRoles(propertyId);
   }
 
@@ -239,11 +290,19 @@ export class PermissionController {
   @Roles(ROLE.INTERNAL_USER, ROLE.ADMIN)
   @RequirePermission('entity.permission', 'create')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Create a custom role with fine-grained permissions' })
+  @ApiOperation({
+    summary: 'Create a custom role with fine-grained permissions',
+  })
   @ApiBody({ type: CreateCustomRoleDto })
-  createCustomRole(@Body() dto: CreateCustomRoleDto, @Request() req: RequestWithUser) {
-    const propertyId = req.user.propertyId;
-    if (!propertyId) throw new ForbiddenException('No property associated with this account');
+  createCustomRole(
+    @Body() dto: CreateCustomRoleDto,
+    @Request() req: RequestWithUser,
+    @Query('propertyId') queryPropertyId?: string,
+  ) {
+    const propertyId = this.resolveTargetPropertyId(
+      req,
+      queryPropertyId || dto.propertyId,
+    );
     return this.permissionService.createCustomRole(
       propertyId,
       dto.name,
@@ -258,10 +317,15 @@ export class PermissionController {
   @Roles(ROLE.INTERNAL_USER, ROLE.ADMIN)
   @RequirePermission('entity.permission', 'view')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Get permissions granted to a specific custom role' })
-  getCustomRolePermissions(@Param('id') id: string, @Request() req: RequestWithUser) {
-    const propertyId = req.user.propertyId;
-    if (!propertyId) throw new ForbiddenException('No property associated with this account');
+  @ApiOperation({
+    summary: 'Get permissions granted to a specific custom role',
+  })
+  getCustomRolePermissions(
+    @Param('id') id: string,
+    @Request() req: RequestWithUser,
+    @Query('propertyId') queryPropertyId?: string,
+  ) {
+    const propertyId = this.resolveTargetPropertyId(req, queryPropertyId);
     return this.permissionService.getCustomRolePermissions(id, propertyId);
   }
 
@@ -270,20 +334,30 @@ export class PermissionController {
   @Roles(ROLE.INTERNAL_USER, ROLE.ADMIN)
   @RequirePermission('entity.permission', 'update')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Update a custom role name/description/permissions' })
+  @ApiOperation({
+    summary: 'Update a custom role name/description/permissions',
+  })
   updateCustomRole(
     @Param('id') id: string,
     @Body() dto: UpdateCustomRoleDto,
     @Request() req: RequestWithUser,
+    @Query('propertyId') queryPropertyId?: string,
   ) {
-    const propertyId = req.user.propertyId;
-    if (!propertyId) throw new ForbiddenException('No property associated with this account');
-    return this.permissionService.updateCustomRole(id, propertyId, {
-      name: dto.name,
-      description: dto.description,
-      modules: dto.modules,
-      permissions: dto.permissions,
-    }, req.user);
+    const propertyId = this.resolveTargetPropertyId(
+      req,
+      queryPropertyId || dto.propertyId,
+    );
+    return this.permissionService.updateCustomRole(
+      id,
+      propertyId,
+      {
+        name: dto.name,
+        description: dto.description,
+        modules: dto.modules,
+        permissions: dto.permissions,
+      },
+      req.user,
+    );
   }
 
   @Delete('custom-roles/:id')
@@ -292,10 +366,13 @@ export class PermissionController {
   @RequirePermission('entity.permission', 'delete')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Delete a custom role (unassigns from all users)' })
-  deleteCustomRole(@Param('id') id: string, @Request() req: RequestWithUser) {
-    const propertyId = req.user.propertyId;
-    if (!propertyId) throw new ForbiddenException('No property associated with this account');
-    return this.permissionService.deleteCustomRole(id, propertyId);
+  deleteCustomRole(
+    @Param('id') id: string,
+    @Request() req: RequestWithUser,
+    @Query('propertyId') queryPropertyId?: string,
+  ) {
+    const propertyId = this.resolveTargetPropertyId(req, queryPropertyId);
+    return this.permissionService.deleteCustomRole(id, propertyId, req.user);
   }
 
   @Patch('custom-roles/:id/assign/:userId')
@@ -303,19 +380,32 @@ export class PermissionController {
   @Roles(ROLE.INTERNAL_USER, ROLE.ADMIN)
   @RequirePermission('entity.permission', 'manage')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Assign custom role :id to a user (body { customRoleId: null } unassigns)' })
+  @ApiOperation({
+    summary:
+      'Assign custom role :id to a user (body { customRoleId: null } unassigns)',
+  })
   assignCustomRole(
     @Param('id') id: string,
     @Param('userId') userId: string,
     @Body() dto: AssignCustomRoleDto,
     @Request() req: RequestWithUser,
+    @Query('propertyId') queryPropertyId?: string,
   ) {
-    const propertyId = req.user.propertyId;
-    if (!propertyId) throw new ForbiddenException('No property associated with this account');
+    const propertyId = this.resolveTargetPropertyId(
+      req,
+      queryPropertyId || dto.propertyId,
+    );
     if (typeof dto?.customRoleId === 'string' && dto.customRoleId !== id) {
-      throw new BadRequestException('customRoleId does not match the role in the URL');
+      throw new BadRequestException(
+        'customRoleId does not match the role in the URL',
+      );
     }
     const customRoleId = dto?.customRoleId === null ? null : id;
-    return this.permissionService.assignCustomRoleToUser(req.user, userId, customRoleId, propertyId);
+    return this.permissionService.assignCustomRoleToUser(
+      req.user,
+      userId,
+      customRoleId,
+      propertyId,
+    );
   }
 }

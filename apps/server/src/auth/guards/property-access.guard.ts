@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   CanActivate,
   ExecutionContext,
   ForbiddenException,
@@ -30,14 +31,31 @@ type PropertyRequest = RequestWithUser & {
   route?: { path?: unknown };
 };
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BODY_METHODS = new Set(['POST', 'PUT', 'PATCH']);
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
+/**
+ * Ids the guard checks must be canonical UUIDs. Postgres also accepts other spellings (no hyphens,
+ * braces, upper case …) that the regex would not recognise, so anything else present is refused
+ * instead of being skipped — a skipped id would reach the service unchecked.
+ */
+const assertCheckableId = (value: unknown, field: string): value is string => {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string' && value.trim() === '') return false;
+  if (typeof value === 'string' && UUID_REGEX.test(value)) return true;
+  throw new BadRequestException(`${field} must be a UUID`);
+};
+
 const toArray = (value: unknown): unknown[] =>
-  value === undefined || value === null ? [] : Array.isArray(value) ? value : [value];
+  value === undefined || value === null
+    ? []
+    : Array.isArray(value)
+      ? value
+      : [value];
 
 /**
  * Tenant isolation for property-scoped routes. For non-admins:
@@ -65,7 +83,8 @@ export class PropertyAccessGuard implements CanActivate {
     // Validate cross-tenant sub-resources
     await this.validateRequestSubResources(request, actorPropertyId);
 
-    const requestedPropertyIds = await this.collectRequestedPropertyIds(request);
+    const requestedPropertyIds =
+      await this.collectRequestedPropertyIds(request);
     if (requestedPropertyIds.some((id) => id !== actorPropertyId)) {
       throw new ForbiddenException('You do not have access to this property');
     }
@@ -79,7 +98,10 @@ export class PropertyAccessGuard implements CanActivate {
    * assigning to it is silently lost: shadow it with an own property instead.
    */
   private pinPropertyId(request: PropertyRequest, propertyId: string) {
-    const query = { ...(isPlainObject(request.query) ? request.query : {}), propertyId };
+    const query = {
+      ...(isPlainObject(request.query) ? request.query : {}),
+      propertyId,
+    };
     Object.defineProperty(request, 'query', {
       value: query,
       writable: true,
@@ -96,7 +118,9 @@ export class PropertyAccessGuard implements CanActivate {
     }
   }
 
-  private async collectRequestedPropertyIds(request: PropertyRequest): Promise<string[]> {
+  private async collectRequestedPropertyIds(
+    request: PropertyRequest,
+  ): Promise<string[]> {
     const candidates: unknown[] = [
       ...toArray(request.query?.propertyId),
       ...toArray(request.params?.propertyId),
@@ -227,34 +251,62 @@ export class PropertyAccessGuard implements CanActivate {
     request: PropertyRequest,
     actorPropertyId: string,
   ): Promise<void> {
-    const isUuid = (val: unknown): val is string => typeof val === 'string' && UUID_REGEX.test(val);
     const params = request.params ?? {};
 
     // 1. Validate the route param 'id' as the resource the route is about (most specific first)
-    if (isUuid(params.id)) {
-      const id = params.id;
+    if (params.id !== undefined) {
       const routePath = this.getRoutePattern(request);
-      const routeChecks: Array<[RegExp, (id: string, propertyId: string) => Promise<boolean>, string]> = [
-        [/^(\/api)?\/rooms\/types\/[^/]+/, (i, p) => this.validateRoomType(i, p), 'Room Type'],
+      const routeChecks: Array<
+        [RegExp, (id: string, propertyId: string) => Promise<boolean>, string]
+      > = [
+        [
+          /^(\/api)?\/rooms\/types\/[^/]+/,
+          (i, p) => this.validateRoomType(i, p),
+          'Room Type',
+        ],
         [/^(\/api)?\/rooms\/[^/]+/, (i, p) => this.validateRoom(i, p), 'Room'],
-        [/^(\/api)?\/bookings\/service-usages\/[^/]+/, (i, p) => this.validateServiceUsage(i, p), 'Service Usage'],
-        [/^(\/api)?\/bookings\/[^/]+/, (i, p) => this.validateBooking(i, p), 'Booking'],
-        [/^(\/api)?\/guests\/[^/]+/, (i, p) => this.validateGuest(i, p), 'Guest'],
+        [
+          /^(\/api)?\/bookings\/service-usages\/[^/]+/,
+          (i, p) => this.validateServiceUsage(i, p),
+          'Service Usage',
+        ],
+        [
+          /^(\/api)?\/bookings\/[^/]+/,
+          (i, p) => this.validateBooking(i, p),
+          'Booking',
+        ],
+        [
+          /^(\/api)?\/guests\/[^/]+/,
+          (i, p) => this.validateGuest(i, p),
+          'Guest',
+        ],
         [/^(\/api)?\/tasks\/[^/]+/, (i, p) => this.validateTask(i, p), 'Task'],
-        [/^(\/api)?\/services\/[^/]+/, (i, p) => this.validateService(i, p), 'Service'],
-        [/^(\/api)?\/finance\/expenses\/[^/]+/, (i, p) => this.validateExpense(i, p), 'Expense'],
+        [
+          /^(\/api)?\/services\/[^/]+/,
+          (i, p) => this.validateService(i, p),
+          'Service',
+        ],
+        [
+          /^(\/api)?\/finance\/expenses\/[^/]+/,
+          (i, p) => this.validateExpense(i, p),
+          'Expense',
+        ],
       ];
       const match = routeChecks.find(([pattern]) => pattern.test(routePath));
-      if (match) {
+      if (match && assertCheckableId(params.id, 'id')) {
         const [, validate, label] = match;
-        if (!(await validate(id, actorPropertyId))) {
-          throw new ForbiddenException(`You do not have access to this ${label}`);
+        if (!(await validate(params.id, actorPropertyId))) {
+          throw new ForbiddenException(
+            `You do not have access to this ${label}`,
+          );
         }
       }
     }
 
     // 2. Validate generic ID fields in body/query/params (single values or repeated query params)
-    const checks: Array<[string, (id: string, propertyId: string) => Promise<boolean>, string]> = [
+    const checks: Array<
+      [string, (id: string, propertyId: string) => Promise<boolean>, string]
+    > = [
       ['roomTypeId', (id, pid) => this.validateRoomType(id, pid), 'Room Type'],
       ['roomId', (id, pid) => this.validateRoom(id, pid), 'Room'],
       ['bookingId', (id, pid) => this.validateBooking(id, pid), 'Booking'],
@@ -263,20 +315,27 @@ export class PropertyAccessGuard implements CanActivate {
       ['serviceId', (id, pid) => this.validateService(id, pid), 'Service'],
       ['expenseId', (id, pid) => this.validateExpense(id, pid), 'Expense'],
     ];
-    const sources = [request.params, request.query, request.body].filter(isPlainObject);
+    const sources = [request.params, request.query, request.body].filter(
+      isPlainObject,
+    );
     for (const source of sources) {
       for (const [key, validate, label] of checks) {
         for (const value of toArray(source[key])) {
-          if (!isUuid(value)) continue;
+          if (!assertCheckableId(value, key)) continue;
           if (!(await validate(value, actorPropertyId))) {
-            throw new ForbiddenException(`You do not have access to this ${label}`);
+            throw new ForbiddenException(
+              `You do not have access to this ${label}`,
+            );
           }
         }
       }
     }
   }
 
-  private async validateRoomType(id: string, propertyId: string): Promise<boolean> {
+  private async validateRoomType(
+    id: string,
+    propertyId: string,
+  ): Promise<boolean> {
     const roomType = await this.dataSource.getRepository(RoomType).findOne({
       where: { id, propertyId },
       select: ['id'],
@@ -294,10 +353,15 @@ export class PropertyAccessGuard implements CanActivate {
         roomType: { id: true, propertyId: true } as any,
       },
     });
-    return room && room.roomType ? room.roomType.propertyId === propertyId : false;
+    return room && room.roomType
+      ? room.roomType.propertyId === propertyId
+      : false;
   }
 
-  private async validateBooking(id: string, propertyId: string): Promise<boolean> {
+  private async validateBooking(
+    id: string,
+    propertyId: string,
+  ): Promise<boolean> {
     const booking = await this.dataSource.getRepository(Booking).findOne({
       where: { id, propertyId },
       select: ['id'],
@@ -305,7 +369,10 @@ export class PropertyAccessGuard implements CanActivate {
     return !!booking;
   }
 
-  private async validateGuest(id: string, propertyId: string): Promise<boolean> {
+  private async validateGuest(
+    id: string,
+    propertyId: string,
+  ): Promise<boolean> {
     const guest = await this.dataSource.getRepository(Guest).findOne({
       where: { id, propertyId },
       select: ['id'],
@@ -321,7 +388,10 @@ export class PropertyAccessGuard implements CanActivate {
     return !!task;
   }
 
-  private async validateService(id: string, propertyId: string): Promise<boolean> {
+  private async validateService(
+    id: string,
+    propertyId: string,
+  ): Promise<boolean> {
     const service = await this.dataSource.getRepository(Service).findOne({
       where: { id, propertyId },
       select: ['id'],
@@ -329,7 +399,10 @@ export class PropertyAccessGuard implements CanActivate {
     return !!service;
   }
 
-  private async validateServiceUsage(id: string, propertyId: string): Promise<boolean> {
+  private async validateServiceUsage(
+    id: string,
+    propertyId: string,
+  ): Promise<boolean> {
     const row = await this.dataSource
       .getRepository(ServiceUsage)
       .createQueryBuilder('usage')
@@ -340,7 +413,10 @@ export class PropertyAccessGuard implements CanActivate {
     return row?.propertyId === propertyId;
   }
 
-  private async validateExpense(id: string, propertyId: string): Promise<boolean> {
+  private async validateExpense(
+    id: string,
+    propertyId: string,
+  ): Promise<boolean> {
     const expense = await this.dataSource.getRepository(Expense).findOne({
       where: { id, propertyId },
       select: ['id'],

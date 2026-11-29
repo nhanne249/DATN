@@ -2,7 +2,7 @@ import React from 'react';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Settings, Link as LinkIcon, CheckCircle2, XCircle, AlertCircle, Clock, Upload, Download, KeyRound } from 'lucide-react';
+import { Settings, Link as LinkIcon, CheckCircle2, XCircle, AlertCircle, Clock, Upload, Download, KeyRound, Unplug, Trash2 } from 'lucide-react';
 import { OtaChannel } from '../types';
 import { formatDistanceToNow } from 'date-fns';
 import { vi } from 'date-fns/locale';
@@ -11,15 +11,32 @@ interface ChannelCardProps {
   channel: OtaChannel;
   onConfigure?: (channel: OtaChannel) => void;
   onConnect?: (channel: OtaChannel) => void;
+  onDisconnect?: (channel: OtaChannel) => void;
+  onDelete?: (channel: OtaChannel) => void;
   /** Edit name / credentials (Channex property id, API key, webhook secret) */
   onEdit?: (channel: OtaChannel) => void;
   onPushARI?: (channel: OtaChannel) => void;
   onPullReservations?: (channel: OtaChannel) => void;
   isPushingARI?: boolean;
   isPullingReservations?: boolean;
+  isUpdating?: boolean;
+  isDeleting?: boolean;
 }
 
-export function ChannelCard({ channel, onConfigure, onConnect, onEdit, onPushARI, onPullReservations, isPushingARI, isPullingReservations }: ChannelCardProps) {
+export function ChannelCard({
+  channel,
+  onConfigure,
+  onConnect,
+  onDisconnect,
+  onDelete,
+  onEdit,
+  onPushARI,
+  onPullReservations,
+  isPushingARI,
+  isPullingReservations,
+  isUpdating,
+  isDeleting,
+}: ChannelCardProps) {
   const getStatusIcon = (status: string | undefined, isActive: boolean) => {
     if (!isActive) return <XCircle className="h-4 w-4 text-gray-400" />;
     switch (status) {
@@ -126,6 +143,34 @@ export function ChannelCard({ channel, onConfigure, onConnect, onEdit, onPushARI
               <span className="ml-1 text-amber-500">(chưa có webhook secret)</span>
             )}
           </Button>
+        )}
+        {(channel.isActive && onDisconnect || onDelete) && (
+          <div className="flex gap-2 w-full">
+            {channel.isActive && onDisconnect && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="flex-1 border-amber-500/30 text-amber-600 hover:bg-amber-500/10 bg-transparent text-xs"
+                onClick={() => onDisconnect(channel)}
+                disabled={isUpdating}
+              >
+                <Unplug className="h-3 w-3 mr-1" />
+                Ngắt kết nối
+              </Button>
+            )}
+            {onDelete && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="flex-1 border-rose-500/30 text-rose-600 hover:bg-rose-500/10 bg-transparent text-xs"
+                onClick={() => onDelete(channel)}
+                disabled={isDeleting}
+              >
+                <Trash2 className="h-3 w-3 mr-1" />
+                Xóa kênh
+              </Button>
+            )}
+          </div>
         )}
       </CardFooter>
     </Card>

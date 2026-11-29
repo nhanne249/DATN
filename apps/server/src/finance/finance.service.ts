@@ -30,8 +30,11 @@ export class FinanceService {
     });
   }
 
-  async findOneExpense(id: string): Promise<Expense> {
-    const expense = await this.expenseRepository.findOne({ where: { id } });
+  /** `propertyId` scopes the lookup (undefined only for a system admin without a property). */
+  async findOneExpense(id: string, propertyId?: string): Promise<Expense> {
+    const expense = await this.expenseRepository.findOne({
+      where: { id, ...(propertyId ? { propertyId } : {}) },
+    });
     if (!expense)
       throw new NotFoundException(`Expense with ID ${id} not found`);
     return expense;
@@ -40,14 +43,24 @@ export class FinanceService {
   async updateExpense(
     id: string,
     updateDto: UpdateExpenseDto,
+    propertyId?: string,
   ): Promise<Expense> {
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-    await this.expenseRepository.update(id, updateDto as any);
-    return this.findOneExpense(id);
+    const expense = await this.findOneExpense(id, propertyId);
+    // An expense never moves to another property (the body's propertyId is the caller's scope)
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { propertyId: _ignored, ...changes } = updateDto;
+    if (Object.keys(changes).length > 0) {
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+      await this.expenseRepository.update(expense.id, changes as any);
+    }
+    return this.findOneExpense(expense.id, propertyId);
   }
 
-  async removeExpense(id: string): Promise<void> {
-    const result = await this.expenseRepository.delete(id);
+  async removeExpense(id: string, propertyId?: string): Promise<void> {
+    const result = await this.expenseRepository.delete({
+      id,
+      ...(propertyId ? { propertyId } : {}),
+    });
     if (result.affected === 0)
       throw new NotFoundException(`Expense with ID ${id} not found`);
   }

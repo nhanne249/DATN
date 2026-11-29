@@ -1,4 +1,9 @@
+import { EntityManager } from 'typeorm';
 import { Booking, BookingStatus } from '../booking/entities/booking.entity';
+import {
+  computeRoomCharge,
+  unassignedNightly,
+} from '../booking/booking-helpers';
 import { toVnDateKey } from '../common/utils/date.util';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -25,7 +30,8 @@ export const shiftDayKey = (key: string, days: number) =>
   timeToKey(keyToTime(key) + days * DAY_MS);
 
 /** 'yyyy-MM-dd' → 'dd/MM' */
-export const dayLabel = (key: string) => `${key.slice(8, 10)}/${key.slice(5, 7)}`;
+export const dayLabel = (key: string) =>
+  `${key.slice(8, 10)}/${key.slice(5, 7)}`;
 
 /** Vietnam calendar days ('yyyy-MM-dd') from the day of `start` to the day of `end`, inclusive. */
 export function vnDayKeys(start: Date, end: Date): string[] {
@@ -51,34 +57,89 @@ export function stayNightKeys(checkIn: Date, checkOut: Date): string[] {
   return keys;
 }
 
+/**
+ * Physical rooms the booking occupies (occupancy can't exceed the hotel). Rooms sold but not placed
+ * yet still count in the room revenue, not in the room-nights.
+ */
 const roomCount = (booking: Booking) => Math.max(1, booking.rooms?.length ?? 0);
 
 export interface StayStats {
   /** Occupied rooms per night. */
   roomNightsByDay: Map<string, number>;
-  /** Booking value earned per night (booking total spread evenly over its nights). */
-  revenueByDay: Map<string, number>;
+  /**
+   * Room revenue earned per night — the room charge only, never services, minibar, laundry or
+   * rentals (ADR / RevPAR are room metrics).
+   */
+  roomRevenueByDay: Map<string, number>;
 }
 
-/** Occupied room-nights and earned booking value for each of the given Vietnam days. */
-export function buildStayStats(bookings: Booking[], days: string[]): StayStats {
-  const roomNightsByDay = new Map(days.map((day): [string, number] => [day, 0]));
-  const revenueByDay = new Map(days.map((day): [string, number] => [day, 0]));
+/**
+ * Room charge of one night: Σ nightly prices of the booking's rooms, including rooms sold but not
+ * placed yet. A booking without rooms spreads its agreed room amount (`roomlessCharges`, see
+ * roomlessRoomCharges) over its nights.
+ */
+function nightlyRoomRevenue(
+  booking: Booking,
+  nights: number,
+  roomlessCharges?: Map<string, number>,
+): number {
+  if (booking.rooms?.length) {
+    return booking.rooms.reduce(
+      (sum, room) => sum + toAmount(room.priceAtBooking),
+      unassignedNightly(booking),
+    );
+  }
+  return (roomlessCharges?.get(booking.id) ?? 0) / nights;
+}
+
+/**
+ * Occupied room-nights and earned room revenue for each of the given Vietnam days.
+ * `roomlessCharges`: room charge of bookings that have no room assigned yet (bookingId → amount).
+ */
+export function buildStayStats(
+  bookings: Booking[],
+  days: string[],
+  roomlessCharges?: Map<string, number>,
+): StayStats {
+  const roomNightsByDay = new Map(
+    days.map((day): [string, number] => [day, 0]),
+  );
+  const roomRevenueByDay = new Map(
+    days.map((day): [string, number] => [day, 0]),
+  );
 
   for (const booking of bookings) {
     if (!isOccupying(booking)) continue;
     const nights = stayNightKeys(booking.checkIn, booking.checkOut);
     const rooms = roomCount(booking);
-    const nightlyRevenue = toAmount(booking.totalAmount) / nights.length;
+    const nightly = nightlyRoomRevenue(booking, nights.length, roomlessCharges);
     for (const night of nights) {
       const occupied = roomNightsByDay.get(night);
       if (occupied === undefined) continue;
       roomNightsByDay.set(night, occupied + rooms);
-      revenueByDay.set(night, (revenueByDay.get(night) ?? 0) + nightlyRevenue);
+      roomRevenueByDay.set(night, (roomRevenueByDay.get(night) ?? 0) + nightly);
     }
   }
 
-  return { roomNightsByDay, revenueByDay };
+  return { roomNightsByDay, roomRevenueByDay };
+}
+
+/**
+ * Agreed room charge (stored total minus services and extras) of the occupying bookings that
+ * have no room yet — usually none or a handful (e.g. overbooked OTA reservations).
+ */
+export async function roomlessRoomCharges(
+  manager: EntityManager,
+  bookings: Booking[],
+): Promise<Map<string, number>> {
+  const roomless = bookings.filter(
+    (booking) => isOccupying(booking) && !booking.rooms?.length,
+  );
+  const charges = new Map<string, number>();
+  for (const booking of roomless) {
+    charges.set(booking.id, await computeRoomCharge(manager, booking));
+  }
+  return charges;
 }
 
 export const sumValues = (values: Map<string, number>) =>

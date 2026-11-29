@@ -55,6 +55,9 @@ import {
   assertRoomsAvailable,
   lockPropertyRooms,
   NON_BLOCKING_BOOKING_STATUSES,
+  occupyRooms,
+  releaseRooms,
+  vacateRooms,
 } from './room-availability';
 
 /** Hard cap for date-range listings (calendar) — they return every overlapping booking. */
@@ -289,6 +292,12 @@ export class BookingService {
       );
     }
 
+    if (status === BookingStatus.CHECKED_IN) {
+      await occupyRooms(manager, input.propertyId, roomIds, {
+        bookingId: booking.id,
+      });
+    }
+
     return booking;
   }
 
@@ -386,7 +395,7 @@ export class BookingService {
     });
     if (!booking) throw new NotFoundException('Booking not found');
     const extras = await getExtraCharges(this.dataSource.manager, booking.id);
-    return this.normalizeBooking(booking, extras) as Booking;
+    return this.normalizeBooking(booking, extras);
   }
 
   async update(
@@ -400,6 +409,7 @@ export class BookingService {
         where: { bookingId: booking.id },
         order: { createdAt: 'ASC' },
       });
+      const previousRoomIds = rooms.map((room) => room.roomId);
 
       const fromStatus = booking.status;
       const toStatus = dto.status ?? fromStatus;
@@ -429,8 +439,15 @@ export class BookingService {
       // Room (re)assignment target
       let reassigned: BookingRoom | undefined;
       let newRoomId: string | undefined;
+      if (dto.addRoom && (!dto.roomId || dto.bookingRoomId)) {
+        throw new BadRequestException(
+          'addRoom needs roomId and cannot be combined with bookingRoomId',
+        );
+      }
       if (dto.roomId) {
-        if (dto.bookingRoomId) {
+        if (dto.addRoom) {
+          // Add the room alongside the existing ones (no reassignment)
+        } else if (dto.bookingRoomId) {
           reassigned = rooms.find((room) => room.id === dto.bookingRoomId);
           if (!reassigned)
             throw new BadRequestException(
@@ -476,7 +493,11 @@ export class BookingService {
         const keptRoomIds = rooms
           .filter((room) => room !== reassigned || !newRoomId)
           .map((room) => room.roomId);
-        const lockIds = newRoomId ? [...keptRoomIds, newRoomId] : keptRoomIds;
+        // One ordered lock over every room involved (incl. a room being left) avoids deadlocks
+        // with the room-status updates below.
+        const lockIds = newRoomId
+          ? [...previousRoomIds, newRoomId]
+          : previousRoomIds;
         const locked = await lockPropertyRooms(manager, booking.propertyId, {
           roomIds: lockIds,
         });
@@ -484,20 +505,51 @@ export class BookingService {
           throw new BadRequestException('Room not found in this property');
         }
 
+        // A checkout records a stay that already happened: never refuse it over availability.
+        const checkingOut =
+          statusChanging && toStatus === BookingStatus.CHECKED_OUT;
         const shrinkOnly =
           checkIn.getTime() >= oldCheckIn.getTime() &&
           checkOut.getTime() <= oldCheckOut.getTime();
-        const toCheck = [
-          ...(datesChanged && !shrinkOnly ? keptRoomIds : []),
-          ...(newRoomId ? [newRoomId] : []),
-        ];
-        await assertRoomsAvailable(
-          manager,
-          toCheck,
-          checkIn,
-          checkOut,
-          booking.id,
-        );
+        if (datesChanged && !shrinkOnly && !checkingOut) {
+          // The rooms already hold the old stay: only the added nights need checking (after a
+          // mid-stay move the past nights may overlap the previous occupant's stay).
+          const added: Array<[Date, Date]> = [];
+          if (checkIn < oldCheckIn)
+            added.push([
+              checkIn,
+              checkOut < oldCheckIn ? checkOut : oldCheckIn,
+            ]);
+          if (checkOut > oldCheckOut)
+            added.push([
+              checkIn > oldCheckOut ? checkIn : oldCheckOut,
+              checkOut,
+            ]);
+          for (const [from, to] of added) {
+            await assertRoomsAvailable(
+              manager,
+              keptRoomIds,
+              from,
+              to,
+              booking.id,
+            );
+          }
+        }
+        if (newRoomId) {
+          // An in-house guest only needs the new room from now on, not for the nights already spent.
+          const now = new Date();
+          const from =
+            fromStatus === BookingStatus.CHECKED_IN && now > checkIn
+              ? now
+              : checkIn;
+          await assertRoomsAvailable(
+            manager,
+            [newRoomId],
+            from,
+            checkOut,
+            booking.id,
+          );
+        }
       }
 
       booking.checkIn = checkIn;
@@ -509,17 +561,16 @@ export class BookingService {
           reassigned.roomId = newRoomId;
           await manager.save(BookingRoom, reassigned);
         } else {
-          // First room of a room-less booking: keep an already agreed room amount (e.g. an OTA
-          // booking that was overbooked), otherwise use the room type's base price.
-          const agreedRoomCharge = await computeRoomCharge(manager, booking);
           const room = await manager.findOne(Room, {
             where: { id: newRoomId },
             relations: ['roomType'],
           });
-          const priceAtBooking =
-            agreedRoomCharge > 0
-              ? round2(agreedRoomCharge / countNights(checkIn, checkOut))
-              : Number(room?.roomType?.basePrice || 0);
+          const priceAtBooking = await this.priceForAddedRoom(
+            manager,
+            booking,
+            rooms.length,
+            room,
+          );
           await manager.save(
             manager.create(BookingRoom, {
               bookingId: booking.id,
@@ -551,6 +602,17 @@ export class BookingService {
         booking.status = toStatus;
       }
 
+      // `reassigned` was updated in place; a first room of a room-less booking is appended.
+      const currentRoomIds = rooms.map((room) => room.roomId);
+      if (newRoomId && !reassigned) currentRoomIds.push(newRoomId);
+      await this.syncRoomStatuses(
+        manager,
+        booking,
+        fromStatus,
+        previousRoomIds,
+        currentRoomIds,
+      );
+
       if (dto.adults !== undefined) booking.adults = dto.adults;
       if (dto.children !== undefined) booking.children = dto.children;
       if (dto.infants !== undefined) booking.infants = dto.infants;
@@ -569,6 +631,96 @@ export class BookingService {
     });
 
     return this.findOne(id, propertyId);
+  }
+
+  /**
+   * Nightly price of a room added to a booking:
+   *  - it fills a room that was sold but not placed (same room type first) at the sold price,
+   *  - the first room of a legacy room-less booking keeps the agreed room amount,
+   *  - otherwise the room type's base price (pro-rated to the remaining nights for an in-house
+   *    stay, since room prices are nightly over the whole stay).
+   * Updates booking.unassignedRooms in memory (saved with the booking).
+   */
+  private async priceForAddedRoom(
+    manager: EntityManager,
+    booking: Booking,
+    assignedCount: number,
+    room: Room | null,
+  ): Promise<number> {
+    const pending = [...(booking.unassignedRooms ?? [])];
+    if (pending.length > 0) {
+      const index = Math.max(
+        0,
+        pending.findIndex((entry) => entry.roomTypeId === room?.roomTypeId),
+      );
+      const [filled] = pending.splice(index, 1);
+      booking.unassignedRooms = pending;
+      return round2(Number(filled.nightly || 0));
+    }
+    if (assignedCount === 0) {
+      const agreedRoomCharge = await computeRoomCharge(manager, booking);
+      if (agreedRoomCharge > 0)
+        return round2(
+          agreedRoomCharge / countNights(booking.checkIn, booking.checkOut),
+        );
+    }
+    const basePrice = Number(room?.roomType?.basePrice || 0);
+    // A room added to an in-house stay is only used from today: bill the remaining nights.
+    const now = new Date();
+    if (booking.status === BookingStatus.CHECKED_IN && now > booking.checkIn) {
+      const nights = countNights(booking.checkIn, booking.checkOut);
+      const remaining = Math.min(nights, countNights(now, booking.checkOut));
+      return round2((basePrice * remaining) / nights);
+    }
+    return basePrice;
+  }
+
+  /**
+   * Keeps physical room statuses in step with the stay:
+   *  - check-in → the rooms become OCCUPIED,
+   *  - a checked-in guest moved to another room → new room OCCUPIED, old room CLEANING + task,
+   *  - checkout → the rooms become CLEANING with a housekeeping task each,
+   *  - check-in undone (back to CONFIRMED) → the rooms go back to AVAILABLE.
+   * `booking.status` must already hold the new status.
+   */
+  private async syncRoomStatuses(
+    manager: EntityManager,
+    booking: Booking,
+    fromStatus: BookingStatus,
+    previousRoomIds: string[],
+    currentRoomIds: string[],
+  ): Promise<void> {
+    const wasIn = fromStatus === BookingStatus.CHECKED_IN;
+    const isIn = booking.status === BookingStatus.CHECKED_IN;
+    if (!wasIn && !isIn) return;
+
+    if (isIn) {
+      const entering = wasIn
+        ? currentRoomIds.filter((roomId) => !previousRoomIds.includes(roomId))
+        : currentRoomIds;
+      await occupyRooms(manager, booking.propertyId, entering, {
+        bookingId: booking.id,
+        move: wasIn,
+      });
+    }
+    if (!wasIn) return;
+
+    if (isIn) {
+      const left = previousRoomIds.filter(
+        (roomId) => !currentRoomIds.includes(roomId),
+      );
+      await vacateRooms(manager, booking, left, 'move');
+    } else if (booking.status === BookingStatus.CHECKED_OUT) {
+      // The guest physically stayed in the rooms held before this update.
+      await vacateRooms(manager, booking, previousRoomIds, 'checkout');
+    } else {
+      await releaseRooms(
+        manager,
+        booking.propertyId,
+        previousRoomIds,
+        booking.id,
+      );
+    }
   }
 
   async remove(id: string, propertyId?: string): Promise<void> {

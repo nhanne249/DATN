@@ -582,7 +582,7 @@ export class PortalService {
   async getRecurringExpenses(propertyId?: string) {
     const pid = this.requirePropertyId(propertyId);
     const recurring = await this.expenseRepo.find({
-      where: { propertyId: pid, isRecurring: true, isActive: true },
+      where: { propertyId: pid, isRecurring: true },
       order: { date: 'DESC' },
       take: 100,
     });
@@ -593,7 +593,8 @@ export class PortalService {
       interval: expense.recurringInterval || 'monthly',
       nextDueDate: expense.date,
       amount: toAmount(expense.amount),
-      status: expense.isActive ? 'Auto-pay' : 'Inactive',
+      isActive: expense.isActive,
+      status: expense.isActive ? 'Auto-pay' : 'Paused',
     }));
   }
 
@@ -621,6 +622,7 @@ export class PortalService {
         customerName: payment.booking?.guest?.name || 'Guest',
         total: toAmount(payment.amount),
         status: 'Pending sign',
+        source: 'payment' as const,
         createdAt: payment.createdAt,
       };
     });
@@ -634,6 +636,7 @@ export class PortalService {
         this.pickStringFromUnknown(record.payload, 'customerName') || 'Guest',
       total: this.pickNumberFromUnknown(record.payload, 'total') || 0,
       status: record.status || 'Pending sign',
+      source: 'manual' as const,
       createdAt: record.createdAt,
     }));
 
@@ -871,6 +874,23 @@ export class PortalService {
     return { updated: records.length };
   }
 
+  async deleteChannelRestriction(
+    propertyId: string,
+    id: string,
+    userId: string,
+  ) {
+    const pid = this.requirePropertyId(propertyId);
+    const record = await this.portalRecordRepo.findOne({
+      where: { id, propertyId: pid, module: 'channel-restriction', isActive: true },
+    });
+    if (!record) throw new NotFoundException('Restriction not found');
+    record.isActive = false;
+    record.status = 'Deleted';
+    record.createdBy = userId;
+    await this.portalRecordRepo.save(record);
+    return { success: true };
+  }
+
   async connectChannel(
     propertyId: string,
     actor: UserPayload,
@@ -951,6 +971,40 @@ export class PortalService {
     });
   }
 
+  async getMessageTemplates(propertyId?: string) {
+    const pid = this.requirePropertyId(propertyId);
+    const records = await this.getRecords(pid, 'channel-message-template');
+    return records.map((record) => ({
+      id: record.id,
+      title: record.title || 'Mẫu phản hồi',
+      content: this.pickStringFromUnknown(record.payload, 'content') || '',
+      status: record.status || 'Active',
+      updatedAt: record.updatedAt,
+    }));
+  }
+
+  async deleteMessageTemplate(
+    propertyId: string,
+    id: string,
+    userId: string,
+  ) {
+    const pid = this.requirePropertyId(propertyId);
+    const record = await this.portalRecordRepo.findOne({
+      where: {
+        id,
+        propertyId: pid,
+        module: 'channel-message-template',
+        isActive: true,
+      },
+    });
+    if (!record) throw new NotFoundException('Message template not found');
+    record.isActive = false;
+    record.status = 'Deleted';
+    record.createdBy = userId;
+    await this.portalRecordRepo.save(record);
+    return { success: true };
+  }
+
   async recalculateAllocation(propertyId: string, userId: string) {
     const pid = this.requirePropertyId(propertyId);
     const data = await this.getChannelAllocation(pid);
@@ -1026,6 +1080,40 @@ export class PortalService {
       createdBy: userId,
       payload: { content: dto.content },
     });
+  }
+
+  async getReviewTemplates(propertyId?: string) {
+    const pid = this.requirePropertyId(propertyId);
+    const records = await this.getRecords(pid, 'channel-review-template');
+    return records.map((record) => ({
+      id: record.id,
+      title: record.title || 'Mẫu phản hồi đánh giá',
+      content: this.pickStringFromUnknown(record.payload, 'content') || '',
+      status: record.status || 'Active',
+      updatedAt: record.updatedAt,
+    }));
+  }
+
+  async deleteReviewTemplate(
+    propertyId: string,
+    id: string,
+    userId: string,
+  ) {
+    const pid = this.requirePropertyId(propertyId);
+    const record = await this.portalRecordRepo.findOne({
+      where: {
+        id,
+        propertyId: pid,
+        module: 'channel-review-template',
+        isActive: true,
+      },
+    });
+    if (!record) throw new NotFoundException('Review template not found');
+    record.isActive = false;
+    record.status = 'Deleted';
+    record.createdBy = userId;
+    await this.portalRecordRepo.save(record);
+    return { success: true };
   }
 
   private requirePricingPercent(value: unknown, field: string): number {
@@ -1173,11 +1261,12 @@ export class PortalService {
       try {
         // Writes its own PENDING → SUCCESS/FAILED sync log and updates lastSyncAt
         const outcome = await this.otaService.pullAndSyncReservations(channel.id, actor);
+        const failedPart = outcome.failed > 0 ? `, ${outcome.failed} failed` : '';
         results.push({
           channelId: channel.id,
           channelName: channel.name,
-          status: 'SUCCESS',
-          message: `${outcome.total} reservations (${outcome.created} created, ${outcome.updated} updated)`,
+          status: outcome.success ? 'SUCCESS' : 'FAILED',
+          message: `${outcome.total} reservations (${outcome.created} created, ${outcome.updated} updated${failedPart})`,
         });
       } catch (error: unknown) {
         results.push({
@@ -1237,6 +1326,84 @@ export class PortalService {
     return saved;
   }
 
+  async updateRecurringExpense(
+    propertyId: string,
+    id: string,
+    userId: string,
+    dto: {
+      title?: string;
+      amount?: number;
+      interval?: string;
+      nextDueDate?: string;
+      category?: string;
+      description?: string;
+      isActive?: boolean;
+    },
+  ) {
+    const pid = this.requirePropertyId(propertyId);
+    const expense = await this.expenseRepo.findOne({
+      where: { id, propertyId: pid, isRecurring: true },
+    });
+    if (!expense) throw new NotFoundException('Recurring expense not found');
+
+    if (dto.title !== undefined) expense.title = dto.title.trim();
+    if (dto.amount !== undefined) expense.amount = dto.amount;
+    if (dto.interval !== undefined) expense.recurringInterval = dto.interval;
+    if (dto.nextDueDate !== undefined) expense.date = new Date(dto.nextDueDate);
+    if (dto.category !== undefined) expense.category = dto.category;
+    if (dto.description !== undefined) expense.description = dto.description;
+    if (dto.isActive !== undefined) expense.isActive = dto.isActive;
+
+    const saved = await this.expenseRepo.save(expense);
+    await this.createRecord({
+      propertyId: pid,
+      module: 'finance-recurring',
+      type: 'update',
+      title: saved.title || saved.category,
+      status: saved.isActive ? 'Auto-pay' : 'Paused',
+      createdBy: userId,
+      payload: { expenseId: saved.id, isActive: saved.isActive },
+    });
+
+    return {
+      id: saved.id,
+      title: saved.title || saved.category,
+      interval: saved.recurringInterval || 'monthly',
+      nextDueDate: saved.date,
+      amount: toAmount(saved.amount),
+      isActive: saved.isActive,
+      status: saved.isActive ? 'Auto-pay' : 'Paused',
+    };
+  }
+
+  async deleteRecurringExpense(
+    propertyId: string,
+    id: string,
+    userId: string,
+  ) {
+    const pid = this.requirePropertyId(propertyId);
+    const result = await this.expenseRepo.delete({
+      id,
+      propertyId: pid,
+      isRecurring: true,
+    });
+    if (!result.affected) {
+      throw new NotFoundException('Recurring expense not found');
+    }
+
+    await this.createRecord({
+      propertyId: pid,
+      module: 'finance-recurring',
+      type: 'delete',
+      title: `Deleted ${id}`,
+      status: 'Deleted',
+      createdBy: userId,
+      payload: { expenseId: id },
+    });
+
+    return { success: true };
+  }
+
   async createEInvoice(
     propertyId: string,
     userId: string,
@@ -1267,8 +1434,60 @@ export class PortalService {
       customerName: dto.customerName,
       total: dto.total,
       status: record.status,
+      source: 'manual' as const,
       createdAt: record.createdAt,
     };
+  }
+
+  async updateEInvoice(
+    propertyId: string,
+    id: string,
+    userId: string,
+    dto: { status?: string; customerName?: string; total?: number },
+  ) {
+    const pid = this.requirePropertyId(propertyId);
+    const record = await this.portalRecordRepo.findOne({
+      where: { id, propertyId: pid, module: 'e-invoice', isActive: true },
+    });
+    if (!record) throw new NotFoundException('E-invoice draft not found');
+
+    const payload = { ...record.payload };
+    if (dto.customerName !== undefined) payload.customerName = dto.customerName.trim();
+    if (dto.total !== undefined) payload.total = dto.total;
+    if (dto.status === 'Issued') {
+      payload.issuedAt = new Date().toISOString();
+      payload.issuedBy = userId;
+    }
+    record.payload = payload;
+    if (dto.status !== undefined) record.status = dto.status;
+    record.createdBy = userId;
+    const saved = await this.portalRecordRepo.save(record);
+
+    return {
+      id: saved.id,
+      invoiceNo:
+        this.pickStringFromUnknown(saved.payload, 'invoiceNo') ||
+        `INV-MANUAL-${saved.id.slice(0, 6)}`,
+      customerName:
+        this.pickStringFromUnknown(saved.payload, 'customerName') || 'Guest',
+      total: this.pickNumberFromUnknown(saved.payload, 'total') || 0,
+      status: saved.status || 'Pending sign',
+      source: 'manual' as const,
+      createdAt: saved.createdAt,
+    };
+  }
+
+  async deleteEInvoice(propertyId: string, id: string, userId: string) {
+    const pid = this.requirePropertyId(propertyId);
+    const record = await this.portalRecordRepo.findOne({
+      where: { id, propertyId: pid, module: 'e-invoice', isActive: true },
+    });
+    if (!record) throw new NotFoundException('E-invoice draft not found');
+    record.isActive = false;
+    record.status = 'Deleted';
+    record.createdBy = userId;
+    await this.portalRecordRepo.save(record);
+    return { success: true };
   }
 
   /** No e-invoice provider is integrated: report what is pending instead of faking a submit. */
@@ -1282,21 +1501,35 @@ export class PortalService {
         status: 'Pending sign',
       },
     });
+    const pendingPayments = await this.paymentRepo.count({
+      where: { propertyId: pid, status: PaymentStatus.COMPLETED },
+    });
+    const queuedTotal = pending + pendingPayments;
 
     await this.createRecord({
       propertyId: pid,
       module: 'e-invoice-sync',
       type: 'sync',
-      title: 'E-invoice sync not performed',
+      title: 'E-invoice sync queued report',
       status: 'Not synced',
       createdBy: userId,
-      payload: { pending, reason: 'No e-invoice provider configured' },
+      payload: {
+        pending,
+        pendingPayments,
+        queuedTotal,
+        reason: 'No e-invoice provider configured',
+      },
     });
 
     return {
       synced: 0,
       pending,
-      message: 'No e-invoice provider configured; nothing was submitted',
+      pendingPayments,
+      queuedTotal,
+      message:
+        queuedTotal > 0
+          ? `Chưa tích hợp NCC HĐĐT: ghi nhận ${queuedTotal} hóa đơn đang chờ (${pending} hóa đơn nháp, ${pendingPayments} giao dịch thanh toán).`
+          : 'Chưa tích hợp NCC HĐĐT; hiện không có hóa đơn nào đang chờ đồng bộ.',
     };
   }
 
@@ -1408,18 +1641,24 @@ export class PortalService {
     return {
       faqs: [
         {
-          question: 'Lam sao dong bo gia len OTA?',
+          question: 'Làm sao đồng bộ giá lên OTA?',
           answer:
-            'Vao Channel Manager > Gia linh hoat, dieu chinh rule va bam Ap dung ngay.',
+            'Vào Channel Manager > Giá linh hoạt, chọn hạng phòng và bấm Áp dụng ngay để cập nhật giá cơ sở và đồng bộ kênh.',
         },
         {
-          question: 'Vi sao booking moi khong vao lich?',
+          question: 'Vì sao booking mới không vào lịch?',
           answer:
-            'Kiem tra trang thai kenh OTA va bo loc property trong dashboard calendar.',
+            'Kiểm tra trạng thái kết nối kênh OTA trong Channel Manager > Danh sách kênh và bộ lọc property trên Dashboard.',
         },
         {
-          question: 'Tao tai khoan nhan vien o dau?',
-          answer: 'Vao Settings > Users de tao user moi va gan role phu hop.',
+          question: 'Tạo tài khoản nhân viên ở đâu?',
+          answer:
+            'Vào Cài đặt > Người dùng (Settings > Users) để tạo tài khoản mới và phân quyền vai trò phù hợp.',
+        },
+        {
+          question: 'Làm thế nào để phát hành hoặc xuất hóa đơn điện tử?',
+          answer:
+            'Vào Tài chính > Hóa đơn điện tử để tạo nháp hóa đơn, ký số phát hành nội bộ hoặc kiểm tra hàng chờ đồng bộ NCC.',
         },
       ],
       liveStats: {

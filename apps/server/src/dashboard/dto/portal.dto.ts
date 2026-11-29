@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsEmail,
   IsIn,
@@ -260,6 +261,49 @@ export class CreateRecurringExpenseDto extends PropertyScopedDto {
   description?: string;
 }
 
+export class UpdateRecurringExpenseDto extends PropertyScopedDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  title?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0.01)
+  @Max(MAX_AMOUNT)
+  amount?: number;
+
+  @ApiPropertyOptional({ enum: ['daily', 'weekly', 'monthly', 'quarterly', 'yearly'] })
+  @IsOptional()
+  @IsIn(['daily', 'weekly', 'monthly', 'quarterly', 'yearly'])
+  interval?: string;
+
+  @ApiPropertyOptional({ example: '2026-11-01' })
+  @IsOptional()
+  @IsDateString()
+  nextDueDate?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  category?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  description?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
 export class CreateEInvoiceDto extends PropertyScopedDto {
   @ApiProperty()
   @IsString()
@@ -278,6 +322,27 @@ export class CreateEInvoiceDto extends PropertyScopedDto {
   @IsString()
   @MaxLength(50)
   bookingCode?: string;
+}
+
+export class UpdateEInvoiceDto extends PropertyScopedDto {
+  @ApiPropertyOptional({ enum: ['Pending sign', 'Issued', 'Rejected'] })
+  @IsOptional()
+  @IsIn(['Pending sign', 'Issued', 'Rejected'])
+  status?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  customerName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0.01)
+  @Max(MAX_AMOUNT)
+  total?: number;
 }
 
 export class UpdateAccountProfileDto {

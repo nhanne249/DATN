@@ -25,10 +25,22 @@ interface WorkspaceAction {
   loading?: boolean;
 }
 
+interface WorkspaceFilterOption {
+  label: string;
+  value: string;
+}
+
 interface WorkspacePageProps {
   title: string;
   description: string;
   searchPlaceholder: string;
+  searchValue?: string;
+  onSearchChange?: (value: string) => void;
+  filterOptions?: WorkspaceFilterOption[];
+  filterValue?: string;
+  onFilterChange?: (value: string) => void;
+  emptyMessage?: string;
+  extraContent?: ReactNode;
   actions?: WorkspaceAction[];
   stats: WorkspaceStat[];
   columns: string[];
@@ -41,6 +53,13 @@ export function WorkspacePage({
   title,
   description,
   searchPlaceholder,
+  searchValue,
+  onSearchChange,
+  filterOptions,
+  filterValue,
+  onFilterChange,
+  emptyMessage = 'Không có dữ liệu phù hợp.',
+  extraContent,
   actions = [],
   stats,
   columns,
@@ -90,17 +109,29 @@ export function WorkspacePage({
         <Card className="border-gray-200 bg-gray-50">
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <CardTitle className="text-base text-white">Danh sách công việc</CardTitle>
+              <CardTitle className="text-base text-gray-900">Danh sách công việc</CardTitle>
               <div className="flex flex-wrap items-center gap-2">
                 <Input
-                  readOnly
-                  value=""
+                  value={searchValue ?? ''}
+                  onChange={(e) => onSearchChange?.(e.target.value)}
                   placeholder={searchPlaceholder}
-                  className="h-9 w-56 border-gray-300 bg-white text-gray-600 placeholder:text-gray-400"
+                  className="h-9 w-56 border-gray-300 bg-white text-gray-700 placeholder:text-gray-400"
                 />
-                <Button variant="outline" className="border-gray-300 bg-white text-gray-700">
-                  Loc nang cao
-                </Button>
+                {filterOptions && filterOptions.length > 0 ? (
+                  <select
+                    aria-label="Lọc nâng cao"
+                    value={filterValue ?? ''}
+                    onChange={(e) => onFilterChange?.(e.target.value)}
+                    className="h-9 rounded-md border border-gray-300 bg-white px-3 text-sm text-gray-700 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  >
+                    <option value="">Lọc nâng cao: Tất cả</option>
+                    {filterOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
               </div>
             </div>
           </CardHeader>
@@ -116,15 +147,23 @@ export function WorkspacePage({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((row, index) => (
-                  <TableRow key={`row-${index}`} className="border-gray-200 hover:bg-gray-100/30">
-                    {row.map((cell, cellIndex) => (
-                      <TableCell key={`cell-${index}-${cellIndex}`} className="text-gray-700">
-                        {cell}
-                      </TableCell>
-                    ))}
+                {rows.length === 0 ? (
+                  <TableRow className="border-gray-200 hover:bg-transparent">
+                    <TableCell colSpan={columns.length} className="py-8 text-center text-sm text-gray-500">
+                      {emptyMessage}
+                    </TableCell>
                   </TableRow>
-                ))}
+                ) : (
+                  rows.map((row, index) => (
+                    <TableRow key={`row-${index}`} className="border-gray-200 hover:bg-gray-100/30">
+                      {row.map((cell, cellIndex) => (
+                        <TableCell key={`cell-${index}-${cellIndex}`} className="text-gray-700">
+                          {cell}
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  ))
+                )}
               </TableBody>
             </Table>
           </CardContent>
@@ -132,7 +171,7 @@ export function WorkspacePage({
 
         <Card className="border-gray-200 bg-gray-50">
           <CardHeader>
-            <CardTitle className="text-base text-white">{insightsTitle}</CardTitle>
+            <CardTitle className="text-base text-gray-900">{insightsTitle}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             {insights.map((insight) => (
@@ -147,6 +186,7 @@ export function WorkspacePage({
           </CardContent>
         </Card>
       </div>
+      {extraContent}
     </div>
   );
 }

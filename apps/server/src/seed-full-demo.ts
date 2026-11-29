@@ -23,6 +23,8 @@ import { ROLE } from './user/enum/role';
 import { PermissionService } from './permission/permission.service';
 import * as bcrypt from 'bcrypt';
 import { addDays, subDays, format } from 'date-fns';
+import { resolveInitialAdminPassword } from './auth/initial-admin-password';
+import { assertDemoSeedAllowed, demoUserPassword, resolveSeedProperty } from './seed-guard';
 
 function rnd<T>(arr: T[]): T {
     return arr[Math.floor(Math.random() * arr.length)];
@@ -32,6 +34,12 @@ function bookingCode() {
 }
 
 export async function seedFullDemoData(ds: DataSource, permissionService: PermissionService) {
+    assertDemoSeedAllowed();
+    const passwords = {
+        manager: demoUserPassword('Manager123@'),
+        frontDesk: demoUserPassword('Front123@'),
+        housekeeping: demoUserPassword('House123@'),
+    };
     const propertyRepo = ds.getRepository(Property);
     const userRepo = ds.getRepository(User);
     const roomTypeRepo = ds.getRepository(RoomType);
@@ -50,29 +58,27 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
     const labelRepo = ds.getRepository(Label);
     const categoryRepo = ds.getRepository(Category);
 
-    // ── Property ──
-    let property = await propertyRepo.findOne({ where: {} });
-    if (!property) {
-        property = await propertyRepo.save(propertyRepo.create({
-            name: 'Khách sạn Phương Nam',
-            slug: 'phuong-nam',
-            phone: '0283456789',
-            email: 'info@phuongnam.vn',
-            address: '123 Nguyễn Huệ, Quận 1, TP.HCM',
-            checkInTime: '14:00',
-            checkOutTime: '12:00',
-            timezone: 'Asia/Ho_Chi_Minh',
-            currency: 'VND',
-            status: 'active',
-        }));
-        console.log('✓ Property created');
-    }
+    // ── Property ── SEED_PROPERTY_ID, else the demo property by slug (never "the first property")
+    const { property, created } = await resolveSeedProperty(propertyRepo, {
+        name: 'Khách sạn Phương Nam',
+        phone: '0283456789',
+        email: 'info@phuongnam.vn',
+        address: '123 Nguyễn Huệ, Quận 1, TP.HCM',
+        checkInTime: '14:00',
+        checkOutTime: '12:00',
+        timezone: 'Asia/Ho_Chi_Minh',
+        currency: 'VND',
+        status: 'active',
+    });
+    if (created) console.log('✓ Property created');
     const pid = property.id;
 
     // ── Admin user ──
     const adminExists = await userRepo.findOne({ where: { username: 'admin', role: ROLE.ADMIN } });
     if (!adminExists) {
-        const hash = await bcrypt.hash('Admin123@', 10);
+        const { password, generated } = resolveInitialAdminPassword(process.env.SEED_ADMIN_PASSWORD);
+        if (generated) console.warn(`⚠️ Generated admin password (shown once): ${password}`);
+        const hash = await bcrypt.hash(password, 10);
         await userRepo.save(userRepo.create({
             username: 'admin',
             phone: '+84999999999',
@@ -86,7 +92,7 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
     // ── Manager user ──
     const managerExists = await userRepo.findOne({ where: { username: 'manager', role: ROLE.HOTEL_MANAGER, propertyId: pid } });
     if (!managerExists) {
-        const hash = await bcrypt.hash('Manager123@', 10);
+        const hash = await bcrypt.hash(passwords.manager, 10);
         await userRepo.save(userRepo.create({
             username: 'manager',
             phone: '+84900000001',
@@ -101,7 +107,7 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
     // ── Front desk user ──
     const frontDeskExists = await userRepo.findOne({ where: { username: 'frontdesk', role: ROLE.FRONT_DESK, propertyId: pid } });
     if (!frontDeskExists) {
-        const hash = await bcrypt.hash('Front123@', 10);
+        const hash = await bcrypt.hash(passwords.frontDesk, 10);
         await userRepo.save(userRepo.create({
             username: 'frontdesk',
             phone: '+84900000002',
@@ -116,7 +122,7 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
     // ── Housekeeping user ──
     const hkExists = await userRepo.findOne({ where: { username: 'housekeeping', role: ROLE.HOUSEKEEPING, propertyId: pid } });
     if (!hkExists) {
-        const hash = await bcrypt.hash('House123@', 10);
+        const hash = await bcrypt.hash(passwords.housekeeping, 10);
         await userRepo.save(userRepo.create({
             username: 'housekeeping',
             phone: '+84900000003',
@@ -393,10 +399,14 @@ export async function seedFullDemoData(ds: DataSource, permissionService: Permis
         { bankName: 'BIDV', accountNumber: '5555666677', accountName: 'KHÁCH SẠN PHƯƠNG NAM', branch: 'Chi nhánh Phú Nhuận', isDefault: false },
     ];
 
+    // Never take over the default account a property already has (it is printed on invoices)
+    const hasDefaultAccount = await bankAccountRepo.exists({ where: { propertyId: pid, isDefault: true } });
     for (const b of bankData) {
         const exists = await bankAccountRepo.findOne({ where: { accountNumber: b.accountNumber, propertyId: pid } });
         if (!exists) {
-            await bankAccountRepo.save(bankAccountRepo.create({ ...b, propertyId: pid }));
+            await bankAccountRepo.save(
+                bankAccountRepo.create({ ...b, isDefault: b.isDefault && !hasDefaultAccount, propertyId: pid }),
+            );
         }
     }
     console.log('✓ Bank accounts seeded');

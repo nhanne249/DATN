@@ -204,4 +204,128 @@ describe('PortalService business rules', () => {
     await expect(service.getChannelReviews('property-1')).resolves.toEqual([]);
     await expect(service.getChannelRestrictions('property-1')).resolves.toEqual([]);
   });
+
+  it('deletes channel restriction and message/review templates scoped by propertyId', async () => {
+    const record = {
+      id: 'rec-1',
+      propertyId: 'property-1',
+      module: 'channel-restriction',
+      isActive: true,
+      status: 'Draft',
+      payload: {},
+    };
+    const portalRecordRepo = {
+      findOne: jest.fn().mockResolvedValue(record),
+      find: jest.fn().mockResolvedValue([
+        {
+          id: 'tpl-1',
+          title: 'Early check-in',
+          status: 'Active',
+          payload: { content: 'Welcome!' },
+          updatedAt: new Date(),
+        },
+      ]),
+      save: jest.fn(async (val: any) => val),
+    };
+    const { service } = build({ portalRecordRepo });
+
+    await expect(
+      service.deleteChannelRestriction('property-1', 'rec-1', 'user-1'),
+    ).resolves.toEqual({ success: true });
+    expect(record.isActive).toBe(false);
+    expect(record.status).toBe('Deleted');
+
+    const templates = await service.getMessageTemplates('property-1');
+    expect(templates).toHaveLength(1);
+    expect(templates[0]).toMatchObject({
+      id: 'tpl-1',
+      title: 'Early check-in',
+      content: 'Welcome!',
+    });
+
+    portalRecordRepo.findOne.mockResolvedValueOnce(null);
+    await expect(
+      service.deleteReviewTemplate('property-1', 'missing', 'user-1'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('updates and deletes recurring expenses scoped by propertyId', async () => {
+    const expense = {
+      id: 'exp-1',
+      propertyId: 'property-1',
+      title: 'Internet',
+      category: 'Recurring',
+      amount: 500000,
+      recurringInterval: 'monthly',
+      date: new Date('2026-11-01'),
+      isRecurring: true,
+      isActive: true,
+    };
+    const expenseRepo = {
+      findOne: jest.fn().mockResolvedValue(expense),
+      save: jest.fn(async (val: any) => val),
+      delete: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    const { service } = build({ expenseRepo });
+
+    const updated = await service.updateRecurringExpense(
+      'property-1',
+      'exp-1',
+      'user-1',
+      { isActive: false, amount: 650000 },
+    );
+    expect(updated).toMatchObject({
+      id: 'exp-1',
+      amount: 650000,
+      isActive: false,
+      status: 'Paused',
+    });
+
+    await expect(
+      service.deleteRecurringExpense('property-1', 'exp-1', 'user-1'),
+    ).resolves.toEqual({ success: true });
+
+    expenseRepo.delete.mockResolvedValueOnce({ affected: 0 });
+    await expect(
+      service.deleteRecurringExpense('property-1', 'missing', 'user-1'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('issues and deletes manual e-invoice drafts', async () => {
+    const invoiceRecord = {
+      id: 'inv-1',
+      propertyId: 'property-1',
+      module: 'e-invoice',
+      isActive: true,
+      status: 'Pending sign',
+      payload: {
+        invoiceNo: 'INV-2026-001',
+        customerName: 'Cong ty ABC',
+        total: 1200000,
+      },
+      createdAt: new Date(),
+    };
+    const portalRecordRepo = {
+      findOne: jest.fn().mockResolvedValue(invoiceRecord),
+      save: jest.fn(async (val: any) => val),
+    };
+    const { service } = build({ portalRecordRepo });
+
+    const issued = await service.updateEInvoice(
+      'property-1',
+      'inv-1',
+      'user-1',
+      { status: 'Issued' },
+    );
+    expect(issued).toMatchObject({
+      id: 'inv-1',
+      status: 'Issued',
+      source: 'manual',
+    });
+
+    await expect(
+      service.deleteEInvoice('property-1', 'inv-1', 'user-1'),
+    ).resolves.toEqual({ success: true });
+    expect(invoiceRecord.isActive).toBe(false);
+  });
 });

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { CheckSquare, Plus, Search, Clock, Check } from 'lucide-react';
+import { CheckSquare, Plus, Search, Clock, Check, Edit2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -25,15 +25,16 @@ import { format } from 'date-fns';
 import { useAuthStore } from '@/store/use-auth-store';
 import { useTasks, useTaskMutation } from '@/features/tasks/hooks/use-tasks';
 import { TaskModal } from '@/features/tasks/components/TaskModal';
-import { CreateTaskDto, Task, TaskStatus } from '@/features/tasks/types';
+import { CreateTaskDto, Task, TaskStatus, UpdateTaskDto } from '@/features/tasks/types';
 
 export default function HousekeepingPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || process.env.NEXT_PUBLIC_DEFAULT_PROPERTY_ID || '';
     const { data: tasksRaw } = useTasks(propertyId);
-    const { createTask, updateTask, isCreating } = useTaskMutation(propertyId);
+    const { createTask, updateTask, isCreating, isUpdating } = useTaskMutation(propertyId);
 
     const [isModalOpen, setIsModalOpen] = useState(false);
+    const [editingTask, setEditingTask] = useState<Task | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
     const [typeFilter, setTypeFilter] = useState('all');
     const [statusFilter, setStatusFilter] = useState('all');
@@ -68,8 +69,12 @@ export default function HousekeepingPage() {
         }
     };
 
-    const handleCreateTask = async (data: CreateTaskDto) => {
-        await createTask(data);
+    const handleSaveTask = async (data: CreateTaskDto | UpdateTaskDto) => {
+        if (editingTask) {
+            await updateTask({ id: editingTask.id, dto: data as UpdateTaskDto });
+        } else {
+            await createTask(data as CreateTaskDto);
+        }
     };
 
     const getTypeBadge = (type: string) => {
@@ -92,7 +97,7 @@ export default function HousekeepingPage() {
                     </p>
                 </div>
                 <div className="flex items-center gap-2">
-                    <Button onClick={() => setIsModalOpen(true)} disabled={!propertyId}>
+                    <Button onClick={() => { setEditingTask(null); setIsModalOpen(true); }} disabled={!propertyId}>
                         <Plus className="mr-2 h-4 w-4" />
                         Thêm lịch dọn
                     </Button>
@@ -168,10 +173,21 @@ export default function HousekeepingPage() {
                                             {task.roomId ? <Badge variant="secondary" className="bg-gray-100 text-gray-600 pointer-events-none text-sm px-2 py-1">P. {task.room?.roomNumber || task.roomId.substring(0, 4)}</Badge> : '-'}
                                         </TableCell>
                                         <TableCell className="text-right">
-                                            <Button variant="outline" size="sm" className="bg-emerald-600/10 text-emerald-500 border-emerald-600/20 hover:bg-emerald-600 hover:text-blue-700" onClick={() => handleCompleteTask(task.id)}>
-                                                <Check className="w-4 h-4 mr-1" />
-                                                Hoàn thành
-                                            </Button>
+                                            <div className="flex items-center justify-end gap-1.5">
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    className="text-gray-500 hover:text-blue-600"
+                                                    onClick={() => { setEditingTask(task); setIsModalOpen(true); }}
+                                                    title="Chỉnh sửa"
+                                                >
+                                                    <Edit2 className="w-4 h-4" />
+                                                </Button>
+                                                <Button variant="outline" size="sm" className="bg-emerald-600/10 text-emerald-500 border-emerald-600/20 hover:bg-emerald-600 hover:text-blue-700" onClick={() => handleCompleteTask(task.id)}>
+                                                    <Check className="w-4 h-4 mr-1" />
+                                                    Hoàn thành
+                                                </Button>
+                                            </div>
                                         </TableCell>
                                     </TableRow>
                                 ))}
@@ -238,10 +254,10 @@ export default function HousekeepingPage() {
 
             <TaskModal
                 isOpen={isModalOpen}
-                onClose={() => setIsModalOpen(false)}
-                task={null}
-                onSubmit={handleCreateTask}
-                isPending={isCreating}
+                onClose={() => { setIsModalOpen(false); setEditingTask(null); }}
+                task={editingTask}
+                onSubmit={handleSaveTask}
+                isPending={isCreating || isUpdating}
                 propertyId={propertyId}
             />
         </div>

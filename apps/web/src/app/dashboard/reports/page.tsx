@@ -22,6 +22,34 @@ import { useAuthStore } from '@/store/use-auth-store';
 import { useMonthlyReport, useReportSummary } from '@/features/bookings/hooks/use-reports';
 import { reportService } from '@/features/bookings/services/report.service';
 
+interface ReportSummary {
+    revenue: { totalRevenue: number; roomRevenue: number; serviceRevenue: number; totalCollected: number };
+    payments: { bank: number; cash: number; card: number; ewallet: number; other: number; total: number; debt: number };
+    operations: { avgOcc: number; totalCheckIn: number; totalCheckOut: number; cleanPercent: number };
+    /** Room metrics of the range: room charges only, occupied / available room-nights */
+    performance: { adr: number; revpar: number; occ: number; alos: number; roomNights: number; availableRoomNights: number; roomRevenue: number };
+    /** Collected revenue − expenses of the range */
+    profit: { expense: number; gross: number };
+}
+
+interface MonthlyRow {
+    month: string;
+    revenue: number;
+    expense: number;
+    occupancy: number;
+    gross?: number;
+    adr?: number;
+    revpar?: number;
+}
+
+const EMPTY_SUMMARY: ReportSummary = {
+    revenue: { totalRevenue: 0, roomRevenue: 0, serviceRevenue: 0, totalCollected: 0 },
+    payments: { bank: 0, cash: 0, card: 0, ewallet: 0, other: 0, total: 0, debt: 0 },
+    operations: { avgOcc: 0, totalCheckIn: 0, totalCheckOut: 0, cleanPercent: 0 },
+    performance: { adr: 0, revpar: 0, occ: 0, alos: 0, roomNights: 0, availableRoomNights: 0, roomRevenue: 0 },
+    profit: { expense: 0, gross: 0 },
+};
+
 // Declared at module scope so recharts doesn't remount it on every render.
 const CustomTooltip = ({ active, payload, label }: any) => {
     if (active && payload && payload.length) {
@@ -111,44 +139,39 @@ export default function ReportsPage() {
     const { data: previousSummaryData } = useReportSummary(propertyId || '', previousRange.startDate, previousRange.endDate);
     const { data: monthlyData, isLoading: isMonthlyLoading } = useMonthlyReport(propertyId || '', new Date().getFullYear().toString());
 
-    const summary = summaryData || {
-        revenue: { totalRevenue: 0, roomRevenue: 0, serviceRevenue: 0, totalCollected: 0 },
-        payments: { bank: 0, cash: 0, card: 0, debt: 0 },
-        operations: { avgOcc: 0, totalCheckIn: 0, totalCheckOut: 0, cleanPercent: 0 },
-    };
+    const summary: ReportSummary = { ...EMPTY_SUMMARY, ...(summaryData as Partial<ReportSummary> | undefined) };
+    const previousSummary: ReportSummary = { ...EMPTY_SUMMARY, ...(previousSummaryData as Partial<ReportSummary> | undefined) };
 
-    const monthlyReportData = Array.isArray(monthlyData) ? monthlyData : [];
-    const currentMonthEntry = monthlyReportData.find((item: any) => item.month === format(new Date(), 'MM/yyyy')) || monthlyReportData[monthlyReportData.length - 1] || {};
+    const monthlyReportData: MonthlyRow[] = Array.isArray(monthlyData) ? monthlyData : [];
 
-    const mockFinancialData = monthlyReportData.map((item: any) => ({
+    // Charts: one point per month of the current year (revenue in millions, ADR / RevPAR in thousands)
+    const toMillions = (value: number) => Math.round((value || 0) / 100000) / 10;
+    const toThousands = (value: number) => Math.round((value || 0) / 1000);
+    const mockFinancialData = monthlyReportData.map((item) => ({
         date: item.month,
-        totalRev: Math.round((item.revenue || 0) / 1000000),
-        gross: Math.round(((item.revenue || 0) - (item.expense || 0)) / 1000000),
+        totalRev: toMillions(item.revenue),
+        gross: toMillions(item.gross ?? (item.revenue || 0) - (item.expense || 0)),
     }));
-    const mockOperationalData = monthlyReportData.map((item: any) => ({
+    const mockOperationalData = monthlyReportData.map((item) => ({
         date: item.month,
         occ: item.occupancy || 0,
-        adr: Math.round((item.revenue || 0) / Math.max(1, item.occupancy ? Math.round(item.occupancy / 100 * 30) : 30)),
-        revpar: Math.round((item.revenue || 0) / Math.max(1, 30)),
+        adr: toThousands(item.adr ?? 0),
+        revpar: toThousands(item.revpar ?? 0),
     }));
+
+    // KPI cards: all figures for the selected range (server-side, same definitions as the detail reports)
     const finKpi = {
-        totalRev: currentMonthEntry.revenue || summary.revenue.totalRevenue,
+        totalRev: summary.revenue.totalRevenue,
         roomRev: summary.revenue.roomRevenue,
         servRev: summary.revenue.serviceRevenue,
-        nights: currentMonthEntry.occupancy ? Math.round((currentMonthEntry.occupancy / 100) * 30) : summary.operations.totalCheckIn,
-        gross: (currentMonthEntry.revenue || summary.revenue.totalRevenue) - (currentMonthEntry.expense || 0),
+        nights: summary.performance.roomNights,
+        gross: summary.profit.gross,
     };
     const perfKpi = {
-        adr: Math.round(summary.revenue.roomRevenue / Math.max(1, summary.operations.totalCheckIn || 1)),
-        revpar: Math.round(summary.revenue.totalRevenue / Math.max(1, summary.operations.totalCheckIn || 1)),
-        occ: summary.operations.avgOcc,
-        alos: summary.operations.totalCheckIn > 0 ? Math.round(summary.operations.totalCheckIn / Math.max(1, summary.operations.totalCheckOut || 1)) : 0,
-    };
-
-    const previousSummary = previousSummaryData || {
-        revenue: { totalRevenue: 0, roomRevenue: 0, serviceRevenue: 0, totalCollected: 0 },
-        payments: { bank: 0, cash: 0, card: 0, debt: 0 },
-        operations: { avgOcc: 0, totalCheckIn: 0, totalCheckOut: 0, cleanPercent: 0 },
+        adr: summary.performance.adr,
+        revpar: summary.performance.revpar,
+        occ: summary.performance.occ,
+        alos: summary.performance.alos,
     };
 
     const formatVND = (value: number) => {
@@ -230,7 +253,7 @@ export default function ReportsPage() {
                     <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                         <Card className="bg-gray-50 border-gray-200">
                             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                                <CardTitle className="text-sm border-gray-200 font-medium text-gray-500">Doanh thu tháng</CardTitle>
+                                <CardTitle className="text-sm border-gray-200 font-medium text-gray-500">Doanh thu</CardTitle>
                                 <DollarSign className="h-4 w-4 text-emerald-500" />
                             </CardHeader>
                             <CardContent>
@@ -255,18 +278,18 @@ export default function ReportsPage() {
                             </CardHeader>
                             <CardContent>
                                 <div className="text-2xl font-bold text-gray-900">{finKpi.nights} <span className="text-sm font-normal text-gray-400">đêm</span></div>
-                                <p className="text-xs text-gray-400 mt-1">Phát sinh trong tháng này</p>
+                                <p className="text-xs text-gray-400 mt-1">Phòng có khách trong kỳ đã chọn</p>
                             </CardContent>
                         </Card>
                         <Card className="relative overflow-hidden bg-gray-50 border-gray-300">
                             <div className="absolute inset-0 bg-gradient-to-br from-indigo-500/10 to-purple-500/10" />
                             <CardHeader className="relative flex flex-row items-center justify-between space-y-0 pb-2">
-                                <CardTitle className="text-sm font-medium text-indigo-600">Lợi nhuận gộp (Est.)</CardTitle>
+                                <CardTitle className="text-sm font-medium text-indigo-600">Lợi nhuận gộp</CardTitle>
                                 <PieChart className="h-4 w-4 text-indigo-400" />
                             </CardHeader>
                             <CardContent className="relative">
                                 <div className="text-2xl font-bold text-gray-900">{formatVND(finKpi.gross)}</div>
-                                <p className="text-xs text-indigo-600 mt-1">Số liệu ước tính dựa trên biên lợi nhuận</p>
+                                <p className="text-xs text-indigo-600 mt-1">Doanh thu đã thu − chi phí trong kỳ ({formatVND(summary.profit.expense)})</p>
                             </CardContent>
                         </Card>
                     </div>

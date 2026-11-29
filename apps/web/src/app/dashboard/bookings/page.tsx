@@ -10,6 +10,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Search, SlidersHorizontal, Plus, MoreHorizontal, ConciergeBell } from 'lucide-react';
 import { format } from 'date-fns';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Label } from '@/components/ui/label';
 import { useBookings } from '@/features/bookings/hooks/use-bookings';
 import { ServiceUsageModal } from '@/features/bookings/components/ServiceUsageModal';
 import { BookingModal } from '@/features/bookings/components/BookingModal';
@@ -21,6 +24,9 @@ export default function BookingsPage() {
   const { activePropertyId: propertyId } = useAuthStore();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('ALL');
+  const [paymentFilter, setPaymentFilter] = useState('ALL');
+  const [isFilterOpen, setIsFilterOpen] = useState(false);
   
   // Modal states
   const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
@@ -29,15 +35,43 @@ export default function BookingsPage() {
 
   const { data: bookings = [], isLoading } = useBookings(propertyId || '');
 
+  const sourceOptions = Array.from(
+    bookings.reduce((map: Map<string, string>, b: any) => {
+      const raw = (b.source || 'Walk-in').trim();
+      const key = raw.toLowerCase();
+      if (!map.has(key)) map.set(key, raw);
+      return map;
+    }, new Map<string, string>()),
+  );
+
+  const activeFilterCount = (sourceFilter !== 'ALL' ? 1 : 0) + (paymentFilter !== 'ALL' ? 1 : 0);
+
+  const resetFilters = () => {
+    setSourceFilter('ALL');
+    setPaymentFilter('ALL');
+  };
+
   const filteredBookings = bookings.filter((b: any) => {
-    const matchesSearch = b.bookingCode?.toLowerCase().includes(search.toLowerCase()) || 
-                         b.guest?.fullName?.toLowerCase().includes(search.toLowerCase()) ||
-                         b.guest?.name?.toLowerCase().includes(search.toLowerCase()) ||
-                         b.code?.toLowerCase().includes(search.toLowerCase());
+    const query = search.trim().toLowerCase();
+    const matchesSearch = !query ||
+                         b.bookingCode?.toLowerCase().includes(query) ||
+                         b.guest?.fullName?.toLowerCase().includes(query) ||
+                         b.guest?.name?.toLowerCase().includes(query) ||
+                         b.code?.toLowerCase().includes(query);
     
     const matchesStatus = statusFilter === '' || b.status === statusFilter;
+
+    const bookingSource = (b.source || 'Walk-in').trim().toLowerCase();
+    const matchesSource = sourceFilter === 'ALL' || bookingSource === sourceFilter;
+
+    const paymentStatus = b.paymentStatus || 'UNPAID';
+    const matchesPayment =
+      paymentFilter === 'ALL' ||
+      (paymentFilter === 'PAID' && paymentStatus === 'PAID') ||
+      (paymentFilter === 'INCOMPLETE' && paymentStatus !== 'PAID') ||
+      paymentStatus === paymentFilter;
     
-    return matchesSearch && matchesStatus;
+    return matchesSearch && matchesStatus && matchesSource && matchesPayment;
   });
 
   const getStatusColor = (status: string) => {
@@ -103,9 +137,75 @@ export default function BookingsPage() {
                   {status === '' ? 'Tất cả' : getStatusColor(status).label}
                 </Button>
               ))}
-              <Button variant="outline" size="sm" className="bg-transparent border-gray-200 text-gray-600 ml-auto sm:ml-2">
-                <SlidersHorizontal className="h-4 w-4 mr-2" /> Bộ lọc
-              </Button>
+              <Popover open={isFilterOpen} onOpenChange={setIsFilterOpen}>
+                <PopoverTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className={
+                      activeFilterCount > 0
+                        ? 'bg-blue-50 border-blue-300 text-blue-700 ml-auto sm:ml-2'
+                        : 'bg-transparent border-gray-200 text-gray-600 ml-auto sm:ml-2'
+                    }
+                  >
+                    <SlidersHorizontal className="h-4 w-4 mr-2" />
+                    Bộ lọc
+                    {activeFilterCount > 0 && (
+                      <Badge variant="secondary" className="ml-2 bg-blue-600 text-white text-[10px] px-1.5 py-0">
+                        {activeFilterCount}
+                      </Badge>
+                    )}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-72 bg-white border-gray-200 text-gray-900 p-4 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-semibold text-sm">Bộ lọc nâng cao</h4>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={resetFilters}
+                      disabled={activeFilterCount === 0}
+                      className="h-7 px-2 text-xs text-blue-600 hover:text-blue-700"
+                    >
+                      Xóa bộ lọc
+                    </Button>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label className="text-xs text-gray-600">Nguồn đặt phòng</Label>
+                    <Select value={sourceFilter} onValueChange={setSourceFilter}>
+                      <SelectTrigger className="bg-gray-50 border-gray-200 h-9">
+                        <SelectValue placeholder="Tất cả nguồn" />
+                      </SelectTrigger>
+                      <SelectContent className="bg-white border-gray-200 text-gray-900">
+                        <SelectItem value="ALL">Tất cả nguồn</SelectItem>
+                        {sourceOptions.map(([key, label]) => (
+                          <SelectItem key={key} value={key}>
+                            {label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label className="text-xs text-gray-600">Thanh toán</Label>
+                    <Select value={paymentFilter} onValueChange={setPaymentFilter}>
+                      <SelectTrigger className="bg-gray-50 border-gray-200 h-9">
+                        <SelectValue placeholder="Tất cả" />
+                      </SelectTrigger>
+                      <SelectContent className="bg-white border-gray-200 text-gray-900">
+                        <SelectItem value="ALL">Tất cả</SelectItem>
+                        <SelectItem value="PAID">Đã thanh toán</SelectItem>
+                        <SelectItem value="INCOMPLETE">Chưa thanh toán đủ</SelectItem>
+                        <SelectItem value="PARTIAL">Thanh toán một phần</SelectItem>
+                        <SelectItem value="UNPAID">Chưa thanh toán</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </PopoverContent>
+              </Popover>
             </div>
           </div>
 

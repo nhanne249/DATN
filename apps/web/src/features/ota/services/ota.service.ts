@@ -49,6 +49,6 @@ export const otaService = {
   ): Promise<PushAriResult> =>
     axiosInstance.post(`/ota/channels/${channelId}/push-ari`, body || {}).then((res: any) => res.data),
 
-  pullReservations: (channelId: string): Promise<{ success: boolean; total: number; created: number; updated: number; ignored: number }> =>
+  pullReservations: (channelId: string): Promise<{ success: boolean; total: number; created: number; updated: number; ignored: number; failed: number }> =>
     axiosInstance.post(`/ota/channels/${channelId}/pull-reservations`).then((res: any) => res.data),
 };

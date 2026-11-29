@@ -20,6 +20,12 @@ import { AssetSchema } from './asset/entities/asset-schema.entity';
 import { RoomAsset } from './asset/entities/room-asset.entity';
 import * as bcrypt from 'bcrypt';
 import { addDays, subDays, setHours } from 'date-fns';
+import {
+  assertDemoSeedAllowed,
+  DEMO_PROPERTY_SLUG,
+  demoUserPassword,
+  resolveSeedProperty,
+} from './seed-guard';
 
 function rnd<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
@@ -29,37 +35,28 @@ function bookingCode() {
 }
 
 export async function seedDemoData(ds: DataSource, permissionService: PermissionService) {
-  // ── Xác định property để seed ──────────────────────────────────────────────
-  const propertyRepo = ds.getRepository(Property);
-  const targetPropertyId = process.env.SEED_PROPERTY_ID;
-  let property = targetPropertyId
-    ? await propertyRepo.findOne({ where: { id: targetPropertyId } })
-    : await propertyRepo.findOne({ where: {} });
-  if (!property) {
-    property = await propertyRepo.save(propertyRepo.create({
-      name: 'Khách sạn Phương Nam',
-      slug: 'phuong-nam',
-      phone: '0283456789',
-      email: 'info@phuongnam.vn',
-      address: '123 Nguyễn Huệ, Quận 1, TP.HCM',
-      checkInTime: '14:00',
-      checkOutTime: '12:00',
-      timezone: 'Asia/Ho_Chi_Minh',
-      currency: 'VND',
-    }));
-    console.log('✓ Đã tạo property mới');
-  }
+  assertDemoSeedAllowed();
+  const staffPassword = demoUserPassword('Password@123');
 
-  // Cập nhật thông tin property đẹp hơn
-  await propertyRepo.update(property.id, {
+  // ── Xác định property để seed ──────────────────────────────────────────────
+  // SEED_PROPERTY_ID, else the demo property by slug — never "the first property" (a real hotel).
+  const propertyRepo = ds.getRepository(Property);
+  const demoDetails = {
     name: 'Khách sạn Phương Nam',
-    slug: property.slug ?? 'phuong-nam',
     phone: '0283456789',
     email: 'info@phuongnam.vn',
     address: '123 Nguyễn Huệ, Quận 1, TP.HCM',
     checkInTime: '14:00',
     checkOutTime: '12:00',
+  };
+  const { property, isDemo, created } = await resolveSeedProperty(propertyRepo, {
+    ...demoDetails,
+    timezone: 'Asia/Ho_Chi_Minh',
+    currency: 'VND',
   });
+  if (created) console.log('✓ Đã tạo property mới');
+  // Only the demo property gets the demo name/contact details; an explicit SEED_PROPERTY_ID keeps its own
+  if (isDemo && !created) await propertyRepo.update(property.id, demoDetails);
 
   const pid = property.id;
   console.log(`\n→ Seed vào property: ${property.name} (${pid})\n`);
@@ -185,7 +182,7 @@ export async function seedDemoData(ds: DataSource, permissionService: Permission
     if (!u) u = await userRepo.findOne({ where: { phone: s.phone } });
     const customRoleId = customRoleMap[s.customRole] ?? null;
     if (!u) {
-      const hash = await bcrypt.hash('Password@123', 10);
+      const hash = await bcrypt.hash(staffPassword, 10);
       u = await userRepo.save(userRepo.create({
         phone: s.phone,
         username: s.username,
@@ -738,8 +735,12 @@ export async function seedDemoData(ds: DataSource, permissionService: Permission
   const freshProp = await propertyRepo.findOne({ where: { id: pid } });
   console.log('─────────────────────────────────────────');
   console.log('Tài khoản đăng nhập:');
-  console.log(`  Khách sạn slug : ${freshProp?.slug ?? 'phuong-nam'}`);
-  console.log('  Mật khẩu chung : Password@123');
+  console.log(`  Khách sạn slug : ${freshProp?.slug ?? DEMO_PROPERTY_SLUG}`);
+  console.log(
+    process.env.DEMO_USER_PASSWORD
+      ? '  Mật khẩu chung : (DEMO_USER_PASSWORD)'
+      : `  Mật khẩu chung : ${staffPassword}`,
+  );
   console.log('');
   console.log('  username=manager      → Custom role: Quản lý');
   console.log('  username=frontdesk1   → Custom role: Lễ tân');

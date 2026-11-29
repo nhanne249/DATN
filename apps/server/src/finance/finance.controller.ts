@@ -6,9 +6,11 @@ import {
   Patch,
   Param,
   Delete,
+  ParseUUIDPipe,
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { ScopedPropertyId } from '../booking/scoped-property-id.decorator';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { FinanceService } from './finance.service';
 import { AuditLog } from '../audit-log/decorators/audit-log.decorator';
@@ -52,8 +54,11 @@ export class FinanceController {
   @Get('expenses/:id')
   @ApiOperation({ summary: 'Get an expense by ID' })
   @RequirePermission('entity.finance', 'view')
-  findOneExpense(@Param('id') id: string) {
-    return this.financeService.findOneExpense(id);
+  findOneExpense(
+    @Param('id', ParseUUIDPipe) id: string,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.financeService.findOneExpense(id, propertyId);
   }
 
   @Patch('expenses/:id')
@@ -61,8 +66,12 @@ export class FinanceController {
   @Roles(...MANAGEMENT_ROLES)
   @AuditLog('UPDATE_EXPENSE')
   @RequirePermission('entity.finance', 'update')
-  updateExpense(@Param('id') id: string, @Body() updateDto: UpdateExpenseDto) {
-    return this.financeService.updateExpense(id, updateDto);
+  updateExpense(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() updateDto: UpdateExpenseDto,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.financeService.updateExpense(id, updateDto, propertyId);
   }
 
   @Delete('expenses/:id')
@@ -70,8 +79,11 @@ export class FinanceController {
   @Roles(...MANAGEMENT_ROLES)
   @AuditLog('DELETE_EXPENSE')
   @RequirePermission('entity.finance', 'delete')
-  removeExpense(@Param('id') id: string) {
-    return this.financeService.removeExpense(id);
+  removeExpense(
+    @Param('id', ParseUUIDPipe) id: string,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.financeService.removeExpense(id, propertyId);
   }
 
   @Get('payments')

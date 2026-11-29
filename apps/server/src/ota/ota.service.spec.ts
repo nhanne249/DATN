@@ -39,6 +39,7 @@ const queryBuilder = (result: { many?: unknown[]; raw?: unknown[] } = {}) => {
   qb.getMany = jest.fn(() => Promise.resolve(result.many ?? []));
   qb.getRawMany = jest.fn(() => Promise.resolve(result.raw ?? []));
   qb.getOne = jest.fn(() => Promise.resolve((result.many ?? [])[0] ?? null));
+  qb.getRawOne = jest.fn(() => Promise.resolve({ total: 0 }));
   return qb;
 };
 
@@ -95,6 +96,7 @@ describe('OtaService', () => {
     })),
     save: jest.fn(),
     update: jest.fn(),
+    delete: jest.fn(),
     createQueryBuilder: jest.fn(),
   };
   const dataSource = {
@@ -158,6 +160,8 @@ describe('OtaService', () => {
     manager.create.mockImplementation(
       (_entity: unknown, value: Record<string, unknown>) => ({ ...value }),
     );
+    // TypeORM's find() always resolves to an array
+    manager.find.mockResolvedValue([]);
     dataSource.transaction.mockImplementation(
       (work: (m: typeof manager) => unknown) => Promise.resolve(work(manager)),
     );
@@ -290,6 +294,7 @@ describe('OtaService', () => {
 
     it('accepts unsigned webhooks only with OTA_WEBHOOK_ALLOW_UNSIGNED=true and logs it', async () => {
       env.OTA_WEBHOOK_ALLOW_UNSIGNED = 'true';
+      channelRepo.findOne.mockResolvedValue({ ...channel, credentials: {} });
 
       await expect(service.processWebhook(legacyPayload)).resolves.toEqual({
         success: true,
@@ -306,6 +311,15 @@ describe('OtaService', () => {
           },
         },
       });
+    });
+
+    it('keeps requiring a signature when the channel has its own secret, even with OTA_WEBHOOK_ALLOW_UNSIGNED=true', async () => {
+      env.OTA_WEBHOOK_ALLOW_UNSIGNED = 'true';
+
+      await expect(service.processWebhook(legacyPayload)).rejects.toThrow(
+        'Webhook signature is required',
+      );
+      expect(syncLogRepo.save).not.toHaveBeenCalled();
     });
 
     it('rejects an invalid legacy signature', async () => {
@@ -840,6 +854,82 @@ describe('OtaService', () => {
     });
   });
 
+  describe('Channex property linking', () => {
+    const linked = {
+      id: 'channel-9',
+      name: 'Old Channex',
+      type: 'channex',
+      isActive: true,
+      propertyId: 'property-1',
+      credentials: { channexPropertyId: ' chx-prop ' },
+    };
+    const dto = {
+      name: 'New Channex',
+      type: 'channex',
+      isActive: true,
+      propertyId: 'property-1',
+      credentials: { channexPropertyId: 'chx-prop' },
+    };
+
+    it('refuses a second active channel for the same Channex property', async () => {
+      channelRepo.find.mockResolvedValue([linked]);
+
+      await expect(service.createChannel(dto, actor)).rejects.toThrow(
+        'Channex property chx-prop is already linked to channel "Old Channex"',
+      );
+      expect(channelRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('does not name the channel of another hotel', async () => {
+      channelRepo.find.mockResolvedValue([
+        { ...linked, propertyId: 'property-2' },
+      ]);
+
+      await expect(service.createChannel(dto, actor)).rejects.toThrow(
+        'already linked to another active channel',
+      );
+    });
+
+    it('allows inactive channels and other Channex properties', async () => {
+      channelRepo.find.mockResolvedValue([
+        { ...linked, credentials: { channexPropertyId: 'chx-other' } },
+      ]);
+      await expect(service.createChannel(dto, actor)).resolves.toBeDefined();
+
+      channelRepo.find.mockResolvedValue([linked]);
+      await expect(
+        service.createChannel({ ...dto, isActive: false }, actor),
+      ).resolves.toBeDefined();
+    });
+
+    it('refuses re-activating a channel whose Channex property is now linked elsewhere', async () => {
+      channelRepo.findOne.mockResolvedValue({
+        ...linked,
+        id: 'channel-1',
+        isActive: false,
+        otaMappings: [],
+      });
+      channelRepo.find.mockResolvedValue([linked]);
+
+      await expect(
+        service.updateChannel('channel-1', { isActive: true }, actor),
+      ).rejects.toThrow('already linked');
+      expect(channelRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('does not clash with itself when its credentials are updated', async () => {
+      channelRepo.findOne.mockResolvedValue({ ...linked, otaMappings: [] });
+      channelRepo.find.mockResolvedValue([linked]);
+
+      await service.updateChannel(
+        'channel-9',
+        { credentials: { channexPropertyId: 'chx-prop' } },
+        actor,
+      );
+      expect(channelRepo.update).toHaveBeenCalled();
+    });
+  });
+
   it('refuses to fake a refresh for channels it cannot sync', async () => {
     channelRepo.findOne.mockResolvedValue({
       id: 'channel-1',
@@ -1062,6 +1152,254 @@ describe('OtaService', () => {
         )
         .find((value) => value.notes?.includes('[OVERBOOKING'));
       expect(savedNotes?.notes).toContain('no free room for Deluxe');
+    });
+  });
+
+  describe('Channex booking modification', () => {
+    const channel = {
+      id: 'channel-1',
+      type: 'channex',
+      propertyId: 'property-1',
+      credentials: { channexPropertyId: 'chx-prop-1' },
+    } as OtaChannel;
+    const stored = {
+      id: 'booking-1',
+      bookingCode: 'CHX-B-1',
+      propertyId: 'property-1',
+      status: BookingStatus.CONFIRMED,
+      checkIn: new Date('2026-11-01T07:00:00.000Z'),
+      checkOut: new Date('2026-11-03T05:00:00.000Z'),
+      totalAmount: 1800000,
+      unassignedRooms: [],
+    };
+    const modified = (rooms: Array<{ type: string; amount: string }>) => ({
+      ...channexBooking,
+      status: 'modified',
+      amount: String(rooms.reduce((sum, room) => sum + Number(room.amount), 0)),
+      rooms: rooms.map((room) => ({
+        ...channexBooking.rooms![0],
+        room_type_id: room.type,
+        amount: room.amount,
+      })),
+    });
+    const bookingRoom = {
+      id: 'br-1',
+      bookingId: 'booking-1',
+      roomId: 'room-101',
+      priceAtBooking: 900000,
+    };
+    const entityName = (entity: unknown) => (entity as { name?: string }).name;
+
+    beforeEach(() => {
+      manager.findOne.mockImplementation((entity: { name?: string }) =>
+        Promise.resolve(
+          entity?.name === 'Property'
+            ? { id: 'property-1', checkInTime: '14:00', checkOutTime: '12:00' }
+            : entity?.name === 'Booking'
+              ? { id: 'booking-1' }
+              : null,
+        ),
+      );
+      mappingRepo.find.mockResolvedValue([
+        {
+          roomTypeId: 'room-type-1',
+          externalRoomId: 'EXT-DLX',
+          roomType: { name: 'Deluxe' },
+        },
+        {
+          roomTypeId: 'room-type-2',
+          externalRoomId: 'EXT-STD',
+          roomType: { name: 'Standard' },
+        },
+      ]);
+      manager.createQueryBuilder.mockImplementation(() => queryBuilder());
+    });
+
+    const room = (id: string, roomTypeId: string) => ({
+      id,
+      roomTypeId,
+      roomNumber: id.replace('room-', ''),
+      status: RoomStatus.AVAILABLE,
+    });
+    const lastSavedBooking = () =>
+      manager.save.mock.calls
+        .filter(([entity]) => entityName(entity) === 'Booking')
+        .at(-1)?.[1] as {
+        notes?: string;
+        unassignedRooms?: unknown[];
+      };
+    const createdBookingRooms = () =>
+      manager.create.mock.calls.filter(
+        ([entity]) => entityName(entity) === 'BookingRoom',
+      );
+
+    it('keeps a room of another type (staff decision) and only flags the OTA type change', async () => {
+      const kept = { ...bookingRoom };
+      manager.find.mockImplementation((entity: unknown) =>
+        Promise.resolve(entityName(entity) === 'BookingRoom' ? [kept] : []),
+      );
+      manager.createQueryBuilder
+        .mockReturnValueOnce(queryBuilder({ many: [{ ...stored }] }))
+        .mockReturnValueOnce(
+          queryBuilder({ many: [room('room-101', 'room-type-1')] }),
+        )
+        .mockReturnValueOnce(queryBuilder({ raw: [] }));
+
+      const result = await service.importChannexBooking(
+        channel,
+        modified([{ type: 'EXT-STD', amount: '1600000.00' }]),
+      );
+
+      expect(result).toMatchObject({ action: 'updated', overbooked: false });
+      expect(manager.delete).not.toHaveBeenCalled();
+      expect(createdBookingRooms()).toEqual([]);
+      expect(kept).toMatchObject({
+        roomId: 'room-101',
+        priceAtBooking: 800000,
+      });
+      expect(lastSavedBooking().notes).toContain(
+        'the OTA now sells Standard; room 101 is kept',
+      );
+    });
+
+    it('does not repeat the same note on every pull', async () => {
+      const kept = { ...bookingRoom };
+      manager.find.mockImplementation((entity: unknown) =>
+        Promise.resolve(entityName(entity) === 'BookingRoom' ? [kept] : []),
+      );
+      const notes =
+        '[OTA 2026-11-01T00:00:00.000Z] the OTA now sells Standard; room 101 is kept — move the guest if needed';
+      manager.createQueryBuilder
+        .mockReturnValueOnce(queryBuilder({ many: [{ ...stored, notes }] }))
+        .mockReturnValueOnce(
+          queryBuilder({ many: [room('room-101', 'room-type-1')] }),
+        )
+        .mockReturnValueOnce(queryBuilder({ raw: [] }));
+
+      await service.importChannexBooking(
+        channel,
+        modified([{ type: 'EXT-STD', amount: '1600000.00' }]),
+      );
+
+      expect(lastSavedBooking().notes).toBe(notes);
+    });
+
+    it('releases rooms only when the OTA sells fewer of them', async () => {
+      const first = { ...bookingRoom };
+      const second = { ...bookingRoom, id: 'br-2', roomId: 'room-102' };
+      manager.find.mockImplementation((entity: unknown) =>
+        Promise.resolve(
+          entityName(entity) === 'BookingRoom' ? [first, second] : [],
+        ),
+      );
+      manager.createQueryBuilder
+        .mockReturnValueOnce(queryBuilder({ many: [{ ...stored }] }))
+        .mockReturnValueOnce(
+          queryBuilder({
+            many: [
+              room('room-101', 'room-type-1'),
+              room('room-102', 'room-type-1'),
+            ],
+          }),
+        )
+        .mockReturnValueOnce(queryBuilder({ raw: [] }));
+
+      await service.importChannexBooking(
+        channel,
+        modified([{ type: 'EXT-DLX', amount: '2000000.00' }]),
+      );
+
+      expect(entityName(manager.delete.mock.calls[0]?.[0])).toBe('BookingRoom');
+      expect(manager.delete.mock.calls[0]?.[1]).toEqual({
+        id: expect.objectContaining({ _value: ['br-2'] }),
+      });
+      expect(lastSavedBooking().notes).toContain(
+        'room(s) 102 no longer in the reservation: released',
+      );
+    });
+
+    it('never adds a second room to an in-house guest for a type change', async () => {
+      const kept = { ...bookingRoom };
+      manager.find.mockImplementation((entity: unknown) =>
+        Promise.resolve(entityName(entity) === 'BookingRoom' ? [kept] : []),
+      );
+      manager.createQueryBuilder
+        .mockReturnValueOnce(
+          queryBuilder({
+            many: [{ ...stored, status: BookingStatus.CHECKED_IN }],
+          }),
+        )
+        .mockReturnValueOnce(
+          queryBuilder({ many: [room('room-101', 'room-type-1')] }),
+        )
+        .mockReturnValueOnce(queryBuilder({ raw: [] }));
+
+      await service.importChannexBooking(
+        channel,
+        modified([{ type: 'EXT-STD', amount: '2000000.00' }]),
+      );
+
+      expect(createdBookingRooms()).toEqual([]);
+      expect(manager.delete).not.toHaveBeenCalled();
+      expect(kept.roomId).toBe('room-101');
+    });
+
+    it('keeps the sold price of a room it cannot place in the room charge', async () => {
+      const kept = { ...bookingRoom };
+      manager.find.mockImplementation((entity: unknown) =>
+        Promise.resolve(entityName(entity) === 'BookingRoom' ? [kept] : []),
+      );
+      manager.createQueryBuilder
+        .mockReturnValueOnce(queryBuilder({ many: [{ ...stored }] }))
+        .mockReturnValueOnce(
+          queryBuilder({
+            many: [
+              { id: 'room-101', roomTypeId: 'room-type-1', roomNumber: '101' },
+            ],
+          }),
+        )
+        .mockReturnValueOnce(queryBuilder({ raw: [] }))
+        // the only Deluxe room is the one the booking already holds
+        .mockReturnValueOnce(
+          queryBuilder({
+            many: [
+              {
+                id: 'room-101',
+                roomTypeId: 'room-type-1',
+                roomNumber: '101',
+                status: RoomStatus.AVAILABLE,
+              },
+            ],
+          }),
+        )
+        .mockReturnValueOnce(queryBuilder({ raw: [] }));
+
+      const result = await service.importChannexBooking(
+        channel,
+        modified([
+          { type: 'EXT-DLX', amount: '2000000.00' },
+          { type: 'EXT-DLX', amount: '2000000.00' },
+        ]),
+      );
+
+      expect(result).toMatchObject({
+        action: 'updated',
+        overbooked: true,
+        unassignedRoomTypes: ['Deluxe'],
+      });
+      expect(kept.priceAtBooking).toBe(1000000);
+      const savedBooking = manager.save.mock.calls
+        .filter(([entity]) => entityName(entity) === 'Booking')
+        .at(-1)?.[1] as { unassignedRooms?: unknown[] };
+      expect(savedBooking.unassignedRooms).toEqual([
+        { roomTypeId: 'room-type-1', label: 'Deluxe', nightly: 1000000 },
+      ]);
+      // 2 nights × (1M assigned + 1M unassigned): nothing the OTA sold is lost
+      expect(manager.update).toHaveBeenCalledWith(
+        expect.anything(),
+        { id: 'booking-1' },
+        expect.objectContaining({ totalAmount: 4000000 }),
+      );
     });
   });
 
@@ -1318,6 +1656,132 @@ describe('OtaService', () => {
       });
     });
 
+    it('closes inactive room types: availability 0 and no rate', async () => {
+      roomTypeRepo.findOne.mockResolvedValue({
+        id: 'room-type-1',
+        name: 'Deluxe',
+        basePrice: 1500000,
+        isActive: false,
+      });
+
+      const { availability, restrictions, ratesSkipped } =
+        await service.buildAriValues(
+          channel,
+          [
+            {
+              roomTypeId: 'room-type-1',
+              externalRoomId: 'EXT-1',
+            } as OtaMapping,
+          ],
+          {
+            channexPropertyId: 'chx-prop',
+            channexRatePlanId: 'rate-1',
+            fromKey: '2026-11-01',
+            toKey: '2026-11-05',
+          },
+        );
+
+      expect(availability).toEqual([
+        {
+          property_id: 'chx-prop',
+          room_type_id: 'EXT-1',
+          date_from: '2026-11-01',
+          date_to: '2026-11-05',
+          availability: 0,
+        },
+      ]);
+      expect(restrictions).toEqual([]);
+      expect(ratesSkipped).toEqual([
+        'Deluxe: room type is inactive (availability 0)',
+      ]);
+      // no room lookup for an inactive type
+      expect(
+        manager.find.mock.calls.filter(
+          ([entity]) => (entity as { name?: string }).name === 'Room',
+        ),
+      ).toEqual([]);
+    });
+
+    it('does not offer again rooms that were sold but are still unassigned', async () => {
+      roomTypeRepo.findOne.mockResolvedValue({
+        id: 'room-type-1',
+        name: 'Deluxe',
+        basePrice: 1500000,
+      });
+      manager.find.mockImplementation((entity: { name?: string }) =>
+        Promise.resolve(
+          entity.name === 'Booking'
+            ? [
+                {
+                  id: 'b-1',
+                  checkIn: new Date('2026-11-02T07:00:00Z'),
+                  checkOut: new Date('2026-11-04T05:00:00Z'),
+                  unassignedRooms: [
+                    { roomTypeId: 'room-type-1', label: 'Deluxe', nightly: 1 },
+                    { roomTypeId: 'room-type-9', label: 'Other', nightly: 1 },
+                  ],
+                },
+              ]
+            : [
+                { id: 'A', status: RoomStatus.AVAILABLE },
+                { id: 'B', status: RoomStatus.AVAILABLE },
+              ],
+        ),
+      );
+      manager.createQueryBuilder.mockReturnValueOnce(queryBuilder({ raw: [] }));
+
+      const { availability } = await service.buildAriValues(
+        channel,
+        [{ roomTypeId: 'room-type-1', externalRoomId: 'EXT-1' } as OtaMapping],
+        {
+          channexPropertyId: 'chx-prop',
+          fromKey: '2026-11-01',
+          toKey: '2026-11-05',
+        },
+      );
+
+      expect(
+        availability.map(({ date_from, date_to, availability: free }) => [
+          date_from,
+          date_to,
+          free,
+        ]),
+      ).toEqual([
+        ['2026-11-01', '2026-11-01', 2],
+        ['2026-11-02', '2026-11-03', 1],
+        ['2026-11-04', '2026-11-05', 2],
+      ]);
+    });
+
+    it('never pushes to a Channex property other than the one stored on the channel', async () => {
+      channelRepo.findOne.mockResolvedValue({ ...channel, otaMappings: [] });
+      mappingRepo.find.mockResolvedValue([
+        { roomTypeId: 'room-type-1', externalRoomId: 'EXT-1' },
+      ]);
+
+      await expect(
+        service.pushChannelARI(
+          'channel-1',
+          { channexPropertyId: 'someone-elses-prop' },
+          actor,
+        ),
+      ).rejects.toThrow('does not match this channel');
+
+      channelRepo.findOne.mockResolvedValue({
+        ...channel,
+        credentials: {},
+        otaMappings: [],
+      });
+      await expect(
+        service.pushChannelARI(
+          'channel-1',
+          { channexPropertyId: 'chx-prop' },
+          actor,
+        ),
+      ).rejects.toThrow('Set the Channex property id on this channel');
+      expect(channexService.pushAvailability).not.toHaveBeenCalled();
+    });
+
     it('rejects a window that is entirely in the past', async () => {
       channelRepo.findOne.mockResolvedValue({ ...channel, otaMappings: [] });
       mappingRepo.find.mockResolvedValue([
@@ -1366,6 +1830,30 @@ describe('OtaService', () => {
         'channel-1',
         expect.objectContaining({ lastSyncAt: expect.any(Date) }),
       );
+    });
+
+    it('reports a failed pull (and keeps lastSyncAt) when every reservation fails', async () => {
+      channelRepo.findOne.mockResolvedValue({
+        id: 'channel-1',
+        type: 'channex',
+        propertyId: 'property-1',
+        credentials: { channexPropertyId: 'chx-prop-1' },
+      });
+      // Bookings of another Channex property are rejected by the import
+      channexService.pullBookings.mockResolvedValue([
+        { ...channexBooking, property_id: 'chx-prop-2' },
+      ]);
+
+      const result = await service.pullAndSyncReservations('channel-1', actor);
+
+      expect(result).toMatchObject({ success: false, total: 1, failed: 1 });
+      expect(syncLogRepo.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          status: SyncStatus.FAILED,
+          details: expect.objectContaining({ failed: 1 }),
+        }),
+      );
+      expect(channelRepo.update).not.toHaveBeenCalled();
     });
 
     it('marks failed pulls in the sync log', async () => {

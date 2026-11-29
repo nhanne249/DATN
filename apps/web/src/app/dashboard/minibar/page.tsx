@@ -1,9 +1,11 @@
 'use client';
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
@@ -24,16 +26,32 @@ import { format } from 'date-fns';
 export default function MinibarPage() {
     const { activePropertyId } = useAuthStore();
     const propertyId = activePropertyId || '';
+    const queryClient = useQueryClient();
 
     const [search, setSearch] = useState('');
 
     // Item dialog
     const [itemOpen, setItemOpen] = useState(false);
-    const [itemForm, setItemForm] = useState({ id: '', name: '', description: '', price: '', unit: 'cái', imageUrl: '' });
+    const [itemForm, setItemForm] = useState({
+        id: '',
+        name: '',
+        description: '',
+        price: '',
+        unit: 'cái',
+        imageUrl: '',
+        isActive: true,
+    });
 
     // Transaction dialog
     const [txOpen, setTxOpen] = useState(false);
-    const [txForm, setTxForm] = useState({ itemId: '', quantity: '1', type: 'CONSUME', roomId: '', note: '' });
+    const [txForm, setTxForm] = useState({
+        itemId: '',
+        quantity: '1',
+        type: 'CONSUME',
+        roomId: '',
+        bookingRoomId: '',
+        note: '',
+    });
 
     const asList = (data: unknown) =>
         (Array.isArray(data) ? data : (data as { data?: unknown[] } | null)?.data || []) as any[];
@@ -61,23 +79,96 @@ export default function MinibarPage() {
         enabled: !!propertyId,
     });
 
+    const { data: rooms = [] } = useQuery({
+        queryKey: ['rooms', propertyId],
+        queryFn: async () => {
+            const res = await axiosInstance.get('/rooms', { params: { propertyId } });
+            return asList(res.data);
+        },
+        enabled: !!propertyId,
+    });
+
+    const { data: bookings = [] } = useQuery({
+        queryKey: ['bookings', propertyId, 'minibar'],
+        queryFn: async () => {
+            const res = await axiosInstance.get('/bookings', { params: { propertyId } });
+            return asList(res.data);
+        },
+        enabled: !!propertyId,
+    });
+
+    const roomMap = useMemo(() => {
+        const map = new Map<string, any>();
+        for (const r of rooms) {
+            if (r?.id) map.set(r.id, r);
+        }
+        return map;
+    }, [rooms]);
+
+    const checkedInBookingRooms = useMemo(() => {
+        const list: Array<{
+            id: string;
+            roomId: string;
+            roomNumber: string;
+            guestName: string;
+            bookingCode: string;
+        }> = [];
+        for (const b of bookings) {
+            if (b?.status !== 'CHECKED_IN') continue;
+            const bRooms = b.rooms || b.bookingRooms || [];
+            for (const br of bRooms) {
+                if (!br?.id || !br?.roomId) continue;
+                const roomNum = br.room?.roomNumber || roomMap.get(br.roomId)?.roomNumber || '?';
+                list.push({
+                    id: br.id,
+                    roomId: br.roomId,
+                    roomNumber: roomNum,
+                    guestName: b.guest?.name || 'Khách',
+                    bookingCode: b.bookingCode || b.code || '',
+                });
+            }
+        }
+        return list;
+    }, [bookings, roomMap]);
+
+    const matchingBookingRooms = useMemo(() => {
+        if (!txForm.roomId) return checkedInBookingRooms;
+        return checkedInBookingRooms.filter((br) => br.roomId === txForm.roomId);
+    }, [checkedInBookingRooms, txForm.roomId]);
+
     const fetchItems = () => { void refetchItems(); };
     const fetchTransactions = () => { void refetchTransactions(); };
 
     const openCreateItem = () => {
-        setItemForm({ id: '', name: '', description: '', price: '', unit: 'cái', imageUrl: '' });
+        setItemForm({ id: '', name: '', description: '', price: '', unit: 'cái', imageUrl: '', isActive: true });
         setItemOpen(true);
     };
 
     const openEditItem = (item: any) => {
-        setItemForm({ id: item.id, name: item.name, description: item.description || '', price: String(item.price), unit: item.unit, imageUrl: item.imageUrl || '' });
+        setItemForm({
+            id: item.id,
+            name: item.name,
+            description: item.description || '',
+            price: String(item.price),
+            unit: item.unit,
+            imageUrl: item.imageUrl || '',
+            isActive: item.isActive ?? true,
+        });
         setItemOpen(true);
     };
 
     const saveItem = async () => {
         if (!itemForm.name || !itemForm.price) { toast.error('Vui lòng điền tên và giá'); return; }
         try {
-            const payload = { ...itemForm, price: Number(itemForm.price), propertyId };
+            const payload = {
+                propertyId,
+                name: itemForm.name,
+                description: itemForm.description || undefined,
+                price: Number(itemForm.price),
+                unit: itemForm.unit || 'cái',
+                imageUrl: itemForm.imageUrl || undefined,
+                isActive: itemForm.isActive,
+            };
             if (itemForm.id) {
                 await axiosInstance.put(`/minibar/items/${itemForm.id}`, payload);
                 toast.success('Đã cập nhật sản phẩm');
@@ -96,24 +187,65 @@ export default function MinibarPage() {
             await axiosInstance.delete(`/minibar/items/${id}`);
             toast.success('Đã xoá');
             fetchItems();
-        } catch { toast.error('Xoá thất bại'); }
+        } catch (err: any) {
+            const msg = err?.response?.data?.message;
+            toast.error(
+                typeof msg === 'string' && msg.includes('deactivate')
+                    ? 'Sản phẩm đã được tính vào hoá đơn phòng, không thể xoá — hãy chuyển sang Ngừng bán'
+                    : (msg || 'Xoá thất bại'),
+            );
+        }
+    };
+
+    const handleTxRoomChange = (value: string) => {
+        if (value === 'none') {
+            setTxForm((f) => ({ ...f, roomId: '', bookingRoomId: '' }));
+            return;
+        }
+        const match = checkedInBookingRooms.find((br) => br.roomId === value);
+        setTxForm((f) => ({
+            ...f,
+            roomId: value,
+            bookingRoomId: f.type === 'CONSUME' ? (match?.id || '') : '',
+        }));
+    };
+
+    const handleTxBookingRoomChange = (value: string) => {
+        if (value === 'none') {
+            setTxForm((f) => ({ ...f, bookingRoomId: '' }));
+            return;
+        }
+        const selected = checkedInBookingRooms.find((br) => br.id === value);
+        setTxForm((f) => ({
+            ...f,
+            bookingRoomId: value,
+            roomId: selected?.roomId || f.roomId,
+        }));
     };
 
     const recordTransaction = async () => {
         if (!txForm.itemId || !txForm.quantity) { toast.error('Chọn sản phẩm và số lượng'); return; }
         try {
+            const bookingRoomId = txForm.type === 'CONSUME' && txForm.bookingRoomId ? txForm.bookingRoomId : undefined;
             await axiosInstance.post('/minibar/transactions', {
                 propertyId,
                 itemId: txForm.itemId,
                 quantity: Number(txForm.quantity),
                 type: txForm.type,
                 roomId: txForm.roomId || undefined,
+                bookingRoomId,
                 note: txForm.note || undefined,
             });
             toast.success(txForm.type === 'CONSUME' ? 'Đã ghi nhận tiêu thụ' : 'Đã ghi nhận bổ sung');
             setTxOpen(false);
+            setTxForm({ itemId: '', quantity: '1', type: 'CONSUME', roomId: '', bookingRoomId: '', note: '' });
             fetchTransactions();
-        } catch { toast.error('Ghi nhận thất bại'); }
+            if (bookingRoomId) {
+                queryClient.invalidateQueries({ queryKey: ['bookings'] });
+            }
+        } catch (err: any) {
+            toast.error(err?.response?.data?.message || 'Ghi nhận thất bại');
+        }
     };
 
     const filteredItems = items.filter(i => i.name?.toLowerCase().includes(search.toLowerCase()));
@@ -216,22 +348,31 @@ export default function MinibarPage() {
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y">
-                                            {transactions.map((tx) => (
-                                                <tr key={tx.id} className="hover:bg-gray-50">
-                                                    <td className="py-3 pr-4 text-gray-500">{format(new Date(tx.createdAt), 'dd/MM/yyyy HH:mm')}</td>
-                                                    <td className="py-3 pr-4 font-medium">{tx.item?.name || '—'}</td>
-                                                    <td className="py-3 pr-4">
-                                                        <Badge variant={tx.type === 'CONSUME' ? 'destructive' : 'default'} className="text-xs">
-                                                            {tx.type === 'CONSUME' ? 'Tiêu thụ' : 'Bổ sung'}
-                                                        </Badge>
-                                                    </td>
-                                                    <td className="py-3 pr-4">{tx.quantity}</td>
-                                                    <td className="py-3 pr-4 font-semibold text-blue-600">
-                                                        {Number(tx.totalPrice).toLocaleString('vi-VN')}đ
-                                                    </td>
-                                                    <td className="py-3 text-gray-500">{tx.roomId || '—'}</td>
-                                                </tr>
-                                            ))}
+                                            {transactions.map((tx) => {
+                                                const roomNum = tx.room?.roomNumber || (tx.roomId ? roomMap.get(tx.roomId)?.roomNumber : undefined);
+                                                const bookingCode = tx.bookingRoom?.booking?.bookingCode;
+                                                return (
+                                                    <tr key={tx.id} className="hover:bg-gray-50">
+                                                        <td className="py-3 pr-4 text-gray-500">{format(new Date(tx.createdAt), 'dd/MM/yyyy HH:mm')}</td>
+                                                        <td className="py-3 pr-4 font-medium">{tx.item?.name || '—'}</td>
+                                                        <td className="py-3 pr-4">
+                                                            <Badge variant={tx.type === 'CONSUME' ? 'destructive' : 'default'} className="text-xs">
+                                                                {tx.type === 'CONSUME' ? 'Tiêu thụ' : 'Bổ sung'}
+                                                            </Badge>
+                                                        </td>
+                                                        <td className="py-3 pr-4">{tx.quantity}</td>
+                                                        <td className="py-3 pr-4 font-semibold text-blue-600">
+                                                            {Number(tx.totalPrice).toLocaleString('vi-VN')}đ
+                                                        </td>
+                                                        <td className="py-3 text-gray-600">
+                                                            {roomNum ? `Phòng ${roomNum}` : (tx.roomId || '—')}
+                                                            {bookingCode && (
+                                                                <span className="ml-1.5 text-xs text-blue-600">({bookingCode})</span>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
                                         </tbody>
                                     </table>
                                 </div>
@@ -266,6 +407,24 @@ export default function MinibarPage() {
                             <label className="text-sm font-medium">Mô tả</label>
                             <Input className="mt-1" value={itemForm.description} onChange={e => setItemForm(f => ({ ...f, description: e.target.value }))} />
                         </div>
+                        <div className="flex items-center justify-between rounded-lg border p-3">
+                            <div>
+                                <Label htmlFor="minibar-item-active" className="text-sm font-medium">Trạng thái kinh doanh</Label>
+                                <p className="text-xs text-gray-500">
+                                    {itemForm.isActive ? 'Đang bán (hiển thị khi ghi nhận)' : 'Ngừng bán (ẩn khỏi danh sách ghi nhận)'}
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <span className="text-xs font-medium text-gray-600">
+                                    {itemForm.isActive ? 'Đang bán' : 'Ngừng bán'}
+                                </span>
+                                <Switch
+                                    id="minibar-item-active"
+                                    checked={itemForm.isActive}
+                                    onCheckedChange={(checked) => setItemForm(f => ({ ...f, isActive: checked }))}
+                                />
+                            </div>
+                        </div>
                     </div>
                     <DialogFooter>
                         <Button variant="outline" onClick={() => setItemOpen(false)}>Huỷ</Button>
@@ -283,7 +442,16 @@ export default function MinibarPage() {
                     <div className="space-y-4 py-2">
                         <div>
                             <label className="text-sm font-medium">Loại</label>
-                            <Select value={txForm.type} onValueChange={v => setTxForm(f => ({ ...f, type: v }))}>
+                            <Select
+                                value={txForm.type}
+                                onValueChange={v => setTxForm(f => ({
+                                    ...f,
+                                    type: v,
+                                    bookingRoomId: v === 'CONSUME'
+                                        ? (checkedInBookingRooms.find(br => br.roomId === f.roomId)?.id || '')
+                                        : '',
+                                }))}
+                            >
                                 <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="CONSUME">Tiêu thụ</SelectItem>
@@ -309,9 +477,43 @@ export default function MinibarPage() {
                             </div>
                             <div>
                                 <label className="text-sm font-medium">Phòng (tuỳ chọn)</label>
-                                <Input className="mt-1" value={txForm.roomId} onChange={e => setTxForm(f => ({ ...f, roomId: e.target.value }))} placeholder="Số phòng" />
+                                <Select value={txForm.roomId || 'none'} onValueChange={handleTxRoomChange}>
+                                    <SelectTrigger className="mt-1"><SelectValue placeholder="Chọn phòng" /></SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="none">Không chọn phòng</SelectItem>
+                                        {rooms.map((r) => (
+                                            <SelectItem key={r.id} value={r.id}>
+                                                Phòng {r.roomNumber}{r.roomType?.name ? ` (${r.roomType.name})` : ''}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
                             </div>
                         </div>
+                        {txForm.type === 'CONSUME' && (
+                            <div>
+                                <label className="text-sm font-medium">Tính vào booking đang ở (tuỳ chọn)</label>
+                                <Select
+                                    value={txForm.bookingRoomId || 'none'}
+                                    onValueChange={handleTxBookingRoomChange}
+                                >
+                                    <SelectTrigger className="mt-1"><SelectValue placeholder="Chọn booking tính tiền" /></SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="none">Không tính vào booking (chỉ ghi nhận)</SelectItem>
+                                        {matchingBookingRooms.map((br) => (
+                                            <SelectItem key={br.id} value={br.id}>
+                                                Phòng {br.roomNumber} — {br.guestName}{br.bookingCode ? ` (${br.bookingCode})` : ''}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                                {txForm.roomId && matchingBookingRooms.length === 0 && (
+                                    <p className="text-xs text-gray-500 mt-1">
+                                        Phòng này hiện chưa có khách CHECKED_IN để tính vào hoá đơn.
+                                    </p>
+                                )}
+                            </div>
+                        )}
                         <div>
                             <label className="text-sm font-medium">Ghi chú</label>
                             <Input className="mt-1" value={txForm.note} onChange={e => setTxForm(f => ({ ...f, note: e.target.value }))} />

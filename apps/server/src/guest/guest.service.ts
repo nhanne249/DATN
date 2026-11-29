@@ -22,9 +22,25 @@ export class GuestService {
     return await this.repo.save(guest);
   }
 
-  async findAll(propertyId?: string): Promise<Guest[]> {
+  async findAll(
+    propertyId?: string,
+  ): Promise<Array<Guest & { _count: { bookings: number } }>> {
     const where = propertyId ? { propertyId } : {};
-    return await this.repo.find({ where });
+    const guests = await this.repo.find({
+      where,
+      relations: ['bookings'],
+      order: { createdAt: 'DESC' },
+    });
+    return guests.map((guest) => ({
+      ...guest,
+      bookings: [...(guest.bookings ?? [])].sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      ),
+      _count: {
+        bookings: guest.bookings?.length ?? 0,
+      },
+    }));
   }
 
   async findOne(id: string, propertyId?: string): Promise<Guest> {

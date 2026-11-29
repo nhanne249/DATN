@@ -6,6 +6,7 @@ import {
   Patch,
   Param,
   Delete,
+  ParseUUIDPipe,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -14,6 +15,8 @@ import { TaskService } from './task.service';
 import { AuditLog } from '../audit-log/decorators/audit-log.decorator';
 import { CreateTaskDto } from './dto/create-task.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
+import { CreateTaskTemplateDto } from './dto/create-task-template.dto';
+import { ScopedPropertyId } from '../booking/scoped-property-id.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { PropertyAccessGuard } from '../auth/guards/property-access.guard';
@@ -49,7 +52,7 @@ export class TaskController {
   @AuditLog('CREATE_TASK_TEMPLATE')
   @ApiOperation({ summary: 'Create a task template' })
   @RequirePermission('entity.task', 'create')
-  createTemplate(@Body() templateDto: any) {
+  createTemplate(@Body() templateDto: CreateTaskTemplateDto) {
     return this.taskService.createTemplate(templateDto);
   }
 
@@ -63,23 +66,33 @@ export class TaskController {
   @Get(':id')
   @ApiOperation({ summary: 'Get a task by ID' })
   @RequirePermission('entity.task', 'view')
-  findOne(@Param('id') id: string) {
-    return this.taskService.findOne(id);
+  findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.taskService.findOne(id, propertyId);
   }
 
   @Patch(':id')
   @ApiOperation({ summary: 'Update a task' })
   @AuditLog('UPDATE_TASK')
   @RequirePermission('entity.task', 'update')
-  update(@Param('id') id: string, @Body() updateDto: UpdateTaskDto) {
-    return this.taskService.update(id, updateDto);
+  update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() updateDto: UpdateTaskDto,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.taskService.update(id, updateDto, propertyId);
   }
 
   @Delete(':id')
   @ApiOperation({ summary: 'Delete a task' })
   @AuditLog('DELETE_TASK')
   @RequirePermission('entity.task', 'delete')
-  remove(@Param('id') id: string) {
-    return this.taskService.remove(id);
+  remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @ScopedPropertyId() propertyId?: string,
+  ) {
+    return this.taskService.remove(id, propertyId);
   }
 }

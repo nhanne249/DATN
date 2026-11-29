@@ -25,6 +25,7 @@ import {
   CreateVehicleDto,
   CreateRentalDto,
   UpdateVehicleDto,
+  UpdateRentalDto,
   UpdateRentalStatusDto,
 } from './dto/rental.dto';
 import { AuditLog } from '../audit-log/decorators/audit-log.decorator';
@@ -84,6 +85,23 @@ export class RentalController {
   @RequirePermission('entity.rental', 'create')
   createRental(@Body() dto: CreateRentalDto) {
     return this.rentalService.createRental(dto);
+  }
+
+  @Patch('rentals/:id')
+  @AuditLog('UPDATE_RENTAL')
+  @ApiOperation({ summary: 'Update rental information' })
+  @RequirePermission('entity.rental', 'update')
+  updateRental(
+    @Param('id') id: string,
+    @Body() dto: UpdateRentalDto,
+    @Query('propertyId') queryPropertyId?: string,
+    @Body('propertyId') bodyPropertyId?: string,
+  ) {
+    return this.rentalService.updateRental(
+      id,
+      dto,
+      queryPropertyId || bodyPropertyId,
+    );
   }
 
   @Put('rentals/:id/pickup')

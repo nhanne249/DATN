@@ -15,6 +15,7 @@ describe('RentalController', () => {
   const rentalService = {
     recordReturn: jest.fn(),
     updateStatus: jest.fn(),
+    updateRental: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -54,6 +55,18 @@ describe('RentalController', () => {
       'rental-1',
       RentalStatus.CANCELLED,
       'prop-query',
+    );
+
+    await controller.updateRental(
+      'rental-1',
+      { notes: 'Updated note' },
+      undefined,
+      'prop-body',
+    );
+    expect(rentalService.updateRental).toHaveBeenCalledWith(
+      'rental-1',
+      { notes: 'Updated note' },
+      'prop-body',
     );
   });
 });
