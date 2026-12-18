@@ -263,18 +263,22 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
             )}
         >
             {/* Logo */}
-            <div className="flex h-16 items-center justify-between border-b border-gray-200 px-4">
+            <div className="flex h-16 items-center justify-between border-b border-slate-200/80 px-4">
                 {!collapsed && (
-                    <Link href="/dashboard" className="flex items-center gap-2">
-                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-violet-600">
-                            <span className="text-sm font-bold text-gray-900">HT</span>
+                    <Link href="/dashboard" className="flex items-center gap-2.5 group">
+                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#1E3A8A] shadow-xs transition-transform duration-200 group-hover:scale-105">
+                            <span className="text-xs font-bold tracking-tight text-white">HT</span>
                         </div>
-                        <span className="text-lg font-semibold text-blue-700">HTsys</span>
+                        <div className="flex flex-col leading-tight">
+                            <span className="text-base font-bold tracking-tight text-slate-900">HTsys</span>
+                            <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500">HotelPro PMS</span>
+                        </div>
                     </Link>
                 )}
                 <button
                     onClick={onToggle}
-                    className="flex h-8 w-8 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-blue-700 transition-colors"
+                    aria-label={collapsed ? 'Mở rộng thanh điều hướng' : 'Thu gọn thanh điều hướng'}
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-[#1E3A8A] transition-colors"
                 >
                     {collapsed ? <PanelLeft size={18} /> : <PanelLeftClose size={18} />}
                 </button>
@@ -339,10 +343,10 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                                     <button
                                         onClick={() => toggleGroup(item.label)}
                                         className={cn(
-                                            'flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
+                                            'flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
                                             active
-                                                ? 'bg-blue-600/10 text-blue-400'
-                                                : 'text-gray-500 hover:bg-gray-100/50 hover:text-blue-700'
+                                                ? 'bg-[#1E3A8A]/10 text-[#1E3A8A] font-semibold'
+                                                : 'text-slate-600 hover:bg-slate-100 hover:text-[#1E3A8A]'
                                         )}
                                     >
                                         <Icon size={20} />
@@ -359,10 +363,10 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                                     <Link
                                         href={item.href!}
                                         className={cn(
-                                            'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
+                                            'flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
                                             active
-                                                ? 'bg-blue-600/10 text-blue-400'
-                                                : 'text-gray-500 hover:bg-gray-100/50 hover:text-blue-700'
+                                                ? 'bg-[#1E3A8A]/10 text-[#1E3A8A] font-semibold'
+                                                : 'text-slate-600 hover:bg-slate-100 hover:text-[#1E3A8A]'
                                         )}
                                     >
                                         <Icon size={20} />
@@ -380,8 +384,8 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
                                                 className={cn(
                                                     'rounded-md px-3 py-2 text-sm transition-colors',
                                                     pathname === child.href
-                                                        ? 'bg-blue-600/10 text-blue-400 font-medium'
-                                                        : 'text-gray-400 hover:bg-gray-100/30 hover:text-gray-600'
+                                                        ? 'bg-[#1E3A8A]/10 text-[#1E3A8A] font-semibold'
+                                                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                                                 )}
                                             >
                                                 {child.label}

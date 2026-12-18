@@ -64,14 +64,14 @@ export function Header() {
 
     if (!mounted) {
         return (
-            <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-gray-200 bg-white/80 backdrop-blur-xl px-6">
+            <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-6">
                 <div className="flex-1" />
             </header>
         );
     }
 
     return (
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-gray-200 bg-white/80 backdrop-blur-xl px-6">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-6">
             <div className="flex-1" />
 
             <div className="flex items-center gap-2">
@@ -99,17 +99,17 @@ export function Header() {
 
                 <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                        <button className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-gray-100 transition-colors">
+                        <button className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 hover:bg-slate-100 transition-colors">
                             <Avatar className="h-8 w-8">
-                                <AvatarFallback className="bg-gradient-to-br from-blue-500 to-violet-600 text-white text-xs font-semibold">
+                                <AvatarFallback className="bg-[#1E3A8A] text-white text-xs font-semibold">
                                     {(user?.name || 'Admin').slice(0, 2).toUpperCase()}
                                 </AvatarFallback>
                             </Avatar>
                             <div className="hidden md:flex flex-col items-start">
-                                <span className="text-sm font-medium text-gray-900">{user?.name || 'Admin'}</span>
-                                <span className="text-xs text-gray-400">{user?.role || 'hotel'}</span>
+                                <span className="text-sm font-semibold text-slate-900">{user?.name || 'Admin'}</span>
+                                <span className="text-xs text-slate-500">{user?.role || 'hotel'}</span>
                             </div>
-                            <ChevronDown size={14} className="text-gray-400 hidden md:block" />
+                            <ChevronDown size={14} className="text-slate-500 hidden md:block" />
                         </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent

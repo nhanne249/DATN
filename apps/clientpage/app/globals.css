@@ -51,8 +51,7 @@ body {
 
 /* Smooth section transitions */
 section {
-  opacity: 0;
-  animation: fade-in-up 0.6s ease-out forwards;
+  opacity: 1;
 }
 
 /* Custom scrollbar */

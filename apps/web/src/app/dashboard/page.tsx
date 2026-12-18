@@ -78,8 +78,8 @@ export default function DashboardPage() {
                 {/* Page Title & Filter */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
-                        <h1 className="text-2xl font-bold text-gray-900">Bảng điều khiển</h1>
-                        <p className="text-sm text-gray-400 mt-1">
+                        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Bảng điều khiển</h1>
+                        <p className="text-sm text-slate-500 mt-1">
                             Tổng quan hoạt động kinh doanh {dateRange?.from && dateRange?.to ? `từ ${format(dateRange.from, 'dd/MM/yyyy')} đến ${format(dateRange.to, 'dd/MM/yyyy')}` : ''}
                         </p>
                     </div>
@@ -103,7 +103,7 @@ export default function DashboardPage() {
                     {data.kpiCards.map((kpi: any) => {
                         const Icon = iconMap[kpi.icon] || ClipboardList;
                         return (
-                            <Card key={kpi.label} className="bg-gray-50 border-gray-200 overflow-hidden relative">
+                            <Card key={kpi.label} className="bg-white border-slate-200/90 shadow-xs hover:shadow-md transition-shadow duration-200 overflow-hidden relative">
                                 <div className={`absolute inset-0 bg-gradient-to-br ${kpi.color} opacity-5`} />
                                 <CardContent className="p-6 relative">
                                     <div className="flex items-start justify-between">
@@ -126,8 +126,8 @@ export default function DashboardPage() {
                                                 }
                                             </p>
                                         </div>
-                                        <div className={`flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br ${kpi.color} shadow-lg`}>
-                                            <Icon size={24} className="text-white" />
+                                        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#1E3A8A]/10 border border-[#1E3A8A]/15">
+                                            <Icon size={22} className="text-[#1E3A8A]" />
                                         </div>
                                     </div>
                                 </CardContent>
@@ -139,10 +139,10 @@ export default function DashboardPage() {
                 {/* Sub KPI Cards */}
                 <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
                     {data.subKpis.map((kpi: any) => (
-                        <Card key={kpi.label} className="bg-gray-50 border-gray-200">
+                        <Card key={kpi.label} className="bg-white border-slate-200/90 shadow-xs">
                             <CardContent className="p-4">
                                 <div className="flex items-center justify-between mb-1">
-                                    <p className="text-xs text-gray-400">{kpi.label}</p>
+                                    <p className="text-xs font-medium text-slate-500">{kpi.label}</p>
                                     <Tooltip>
                                         <TooltipTrigger>
                                             <Info className="h-3 w-3 text-gray-400 hover:text-gray-500" />

@@ -125,35 +125,34 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen relative flex items-center justify-center bg-[#09090b] overflow-hidden p-6">
-      {/* Background Effects */}
-      <div className="absolute top-1/4 left-1/4 w-[500px] h-[500px] bg-purple-600/20 rounded-full mix-blend-screen filter blur-[128px] animate-pulse pointer-events-none" style={{ animationDuration: '4s' }}></div>
-      <div className="absolute bottom-1/4 right-1/4 w-[500px] h-[500px] bg-blue-600/20 rounded-full mix-blend-screen filter blur-[128px] animate-pulse pointer-events-none" style={{ animationDuration: '6s' }}></div>
+    <div className="min-h-screen relative flex items-center justify-center bg-[#F8FAFC] p-6">
+      {/* Subtle architectural navy top accent */}
+      <div className="fixed inset-x-0 top-0 h-1.5 bg-[#1E3A8A]" />
 
-      <Card className="w-full max-w-md relative z-10 border border-white/10 bg-black/40 backdrop-blur-2xl shadow-[0_8px_32px_0_rgba(0,0,0,0.37)] rounded-2xl overflow-hidden group">
-        <div className="absolute inset-0 bg-gradient-to-br from-white/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none"></div>
-        <CardHeader className="space-y-3 pb-6 text-center">
-          <div className="w-16 h-16 mx-auto bg-gradient-to-tr from-blue-500 to-purple-500 rounded-full flex items-center justify-center p-[2px] shadow-lg shadow-purple-500/25 mb-2">
-            <div className="w-full h-full bg-black/50 rounded-full backdrop-blur-sm flex items-center justify-center">
-              <svg className="w-8 h-8 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-              </svg>
-            </div>
+      <Card className="w-full max-w-md relative z-10 border border-slate-200/90 bg-white shadow-xl shadow-slate-200/60 rounded-2xl overflow-hidden">
+        <CardHeader className="space-y-3 pb-6 pt-8 text-center">
+          <div className="w-14 h-14 mx-auto bg-[#1E3A8A] rounded-xl flex items-center justify-center shadow-md shadow-[#1E3A8A]/20 mb-1">
+            <span className="text-xl font-bold tracking-tight text-white">HT</span>
           </div>
-          <CardTitle className="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white to-white/70">
-            {challengeToken ? 'Xác thực 2 bước' : 'Chào mừng trở lại'}
-          </CardTitle>
-          <CardDescription className="text-gray-500 text-sm font-medium">
+          <div className="space-y-1">
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#1E3A8A]">
+              HotelPro / HTsys PMS
+            </p>
+            <CardTitle className="text-2xl font-bold tracking-tight text-slate-900">
+              {challengeToken ? 'Xác thực 2 bước' : 'Đăng nhập hệ thống'}
+            </CardTitle>
+          </div>
+          <CardDescription className="text-slate-500 text-sm">
             {challengeToken
               ? 'Nhập mã 6 chữ số từ ứng dụng xác thực của bạn'
-              : 'Đăng nhập vào hệ thống quản lý khách sạn'}
+              : 'Cổng quản trị vận hành khách sạn toàn diện'}
           </CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="px-7">
           {challengeToken ? (
             <form onSubmit={handleVerifyCode} className="space-y-5">
-              <div className="relative group/input">
-                <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1.5 block" htmlFor="otpCode">
+              <div>
+                <label className="text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5 block" htmlFor="otpCode">
                   Mã xác thực
                 </label>
                 <Input
@@ -165,13 +164,13 @@ export default function LoginPage() {
                   autoComplete="one-time-code"
                   maxLength={6}
                   autoFocus
-                  className="h-12 text-center text-xl tracking-[0.5em] font-mono border-gray-300/50 bg-gray-50 text-gray-900 placeholder:text-gray-400 focus:border-purple-500/50 focus:ring-purple-500/20 transition-all duration-300"
+                  className="h-12 text-center text-xl tracking-[0.5em] font-mono border-slate-300 bg-slate-50/70 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#1E3A8A] focus:ring-[#1E3A8A]/20 transition-all duration-200"
                 />
               </div>
 
               <Button
                 type="submit"
-                className="w-full h-12 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white font-semibold rounded-lg shadow-[0_0_20px_rgba(124,58,237,0.3)] transition-all duration-300"
+                className="w-full h-11 cursor-pointer bg-[#1E3A8A] hover:bg-[#172554] text-white font-semibold rounded-lg shadow-sm transition-colors duration-200"
                 disabled={isSubmitting || otpCode.length !== 6}
               >
                 <span className="relative flex items-center justify-center gap-2">
@@ -181,7 +180,7 @@ export default function LoginPage() {
               <button
                 type="button"
                 onClick={backToCredentials}
-                className="w-full text-sm text-gray-400 hover:text-gray-200 transition-colors"
+                className="w-full cursor-pointer text-sm text-slate-500 hover:text-slate-900 transition-colors"
                 disabled={isSubmitting}
               >
                 Quay lại đăng nhập
@@ -190,25 +189,25 @@ export default function LoginPage() {
           ) : (
           <form onSubmit={handleSubmit} className="space-y-5">
             <div className="space-y-4">
-              <div className="relative group/input">
-                <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1.5 block" htmlFor="hotelSlug">
+              <div>
+                <label className="text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5 block" htmlFor="hotelSlug">
                   Tên định danh khách sạn
                 </label>
                 <Input
                   id="hotelSlug"
                   value={hotelSlug}
                   onChange={(e) => setHotelSlug(e.target.value)}
-                  placeholder="grand-hotel-hanoi"
+                  placeholder="phuong-nam"
                   autoComplete="organization"
-                  className="h-12 border-gray-300/50 bg-gray-50 text-gray-900 placeholder:text-gray-400 focus:border-purple-500/50 focus:ring-purple-500/20 transition-all duration-300"
+                  className="h-11 border-slate-300 bg-slate-50/70 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#1E3A8A] focus:ring-[#1E3A8A]/20 transition-all duration-200"
                 />
-                <p className="text-gray-600 text-xs mt-1">
-                  Định danh khách sạn (dùng chữ thường, số, dấu gạch ngang). Quản trị viên hệ thống dùng định danh <span className="font-mono text-gray-400">admin</span>.
+                <p className="text-slate-500 text-xs mt-1.5">
+                  Định danh cơ sở (chữ thường, số, dấu gạch ngang). Super Admin dùng <span className="font-mono font-medium text-slate-700">admin</span>.
                 </p>
               </div>
 
-              <div className="relative group/input">
-                <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1.5 block" htmlFor="username">
+              <div>
+                <label className="text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5 block" htmlFor="username">
                   Tên đăng nhập
                 </label>
                 <Input
@@ -217,12 +216,12 @@ export default function LoginPage() {
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="admin"
                   autoComplete="username"
-                  className="h-12 border-gray-300/50 bg-gray-50 text-gray-900 placeholder:text-gray-400 focus:border-purple-500/50 focus:ring-purple-500/20 transition-all duration-300"
+                  className="h-11 border-slate-300 bg-slate-50/70 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#1E3A8A] focus:ring-[#1E3A8A]/20 transition-all duration-200"
                 />
               </div>
 
-              <div className="relative group/input">
-                <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1.5 block" htmlFor="password">
+              <div>
+                <label className="text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5 block" htmlFor="password">
                   Mật khẩu
                 </label>
                 <Input
@@ -232,17 +231,16 @@ export default function LoginPage() {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Nhập mật khẩu của bạn"
                   autoComplete="current-password"
-                  className="h-12 border-gray-300/50 bg-gray-50 text-gray-900 placeholder:text-gray-400 focus:border-purple-500/50 focus:ring-purple-500/20 transition-all duration-300"
+                  className="h-11 border-slate-300 bg-slate-50/70 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#1E3A8A] focus:ring-[#1E3A8A]/20 transition-all duration-200"
                 />
               </div>
             </div>
 
             <Button
               type="submit"
-              className="w-full h-12 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white font-semibold rounded-lg shadow-[0_0_20px_rgba(124,58,237,0.3)] hover:shadow-[0_0_25px_rgba(124,58,237,0.5)] transition-all duration-300 relative overflow-hidden"
+              className="w-full h-11 cursor-pointer bg-[#1E3A8A] hover:bg-[#172554] text-white font-semibold rounded-lg shadow-sm transition-colors duration-200"
               disabled={isSubmitting}
             >
-              <div className="absolute inset-0 bg-white/20 translate-y-full hover:translate-y-0 transition-transform duration-300 ease-in-out"></div>
               <span className="relative flex items-center justify-center gap-2">
                 {isSubmitting ? (<><Spinner />Đang xử lý...</>) : 'Đăng nhập'}
               </span>
@@ -250,10 +248,10 @@ export default function LoginPage() {
           </form>
           )}
         </CardContent>
-        <CardFooter className="flex flex-col items-center justify-center pb-8">
-          <p className="text-gray-500 text-sm mt-4">
+        <CardFooter className="flex flex-col items-center justify-center pb-7 pt-3">
+          <p className="text-slate-500 text-sm">
             Chưa có tài khoản khách sạn?{' '}
-            <Link href="/register" className="text-purple-400 font-semibold hover:text-purple-300 transition-colors">
+            <Link href="/register" className="text-[#1E3A8A] font-semibold hover:underline">
               Đăng ký ngay
             </Link>
           </p>

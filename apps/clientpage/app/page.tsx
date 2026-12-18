@@ -439,7 +439,7 @@ export default function HomePage() {
           style={{
             background: config?.bannerUrl
               ? `url(${config.bannerUrl}) center/cover no-repeat`
-              : `linear-gradient(135deg, ${primaryColor} 0%, ${primaryColor}dd 40%, ${accentColor} 100%)`,
+              : `linear-gradient(135deg, #0F172A 0%, #1E3A8A 55%, #172554 100%)`,
           }}
         />
         <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/30 to-black/60" />

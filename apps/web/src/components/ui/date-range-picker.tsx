@@ -32,8 +32,8 @@ export function DateRangePicker({
                         id="date"
                         variant={"outline"}
                         className={cn(
-                            "w-[260px] justify-start text-left font-normal bg-gray-50 border-gray-200 text-white hover:bg-gray-100 hover:text-blue-700",
-                            !date && "text-gray-500"
+                            "w-[260px] cursor-pointer justify-start text-left font-medium bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-[#1E3A8A] shadow-xs",
+                            !date && "text-slate-500"
                         )}
                     >
                         <CalendarIcon className="mr-2 h-4 w-4" />
