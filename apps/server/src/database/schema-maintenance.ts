@@ -12,11 +12,64 @@ async function columnExists(ds: DataSource, table: string, column: string): Prom
   return rows.length > 0;
 }
 
+const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
+
+/** Postgres types a decimal entity column may still have from an older schema. */
+const CONVERTIBLE_DB_TYPES = new Set(['double precision', 'real', 'smallint', 'integer', 'bigint', 'numeric']);
+
+/**
+ * Money/quantity columns moved from `float` to `decimal(p,s)`. synchronize handles a type change
+ * by DROPPING the column and adding it again, which fails on NOT NULL columns with rows
+ * ("column ... contains null values") and silently resets columns with a default to that
+ * default. Convert them in place instead, so synchronize finds nothing left to change.
+ */
+async function convertDecimalColumnsInPlace(ds: DataSource): Promise<void> {
+  const dbColumns: Array<{
+    table_name: string;
+    column_name: string;
+    data_type: string;
+    numeric_precision: number | null;
+    numeric_scale: number | null;
+  }> = await ds.query(
+    `SELECT table_name, column_name, data_type, numeric_precision, numeric_scale
+       FROM information_schema.columns
+      WHERE table_schema = current_schema()`,
+  );
+  const byKey = new Map(dbColumns.map((c) => [`${c.table_name}.${c.column_name}`, c]));
+
+  for (const meta of ds.entityMetadatas) {
+    if (meta.tableType === 'view') continue;
+    for (const col of meta.columns) {
+      if (col.type !== 'decimal' && col.type !== 'numeric') continue;
+      if (col.precision == null) continue;
+      const precision = col.precision;
+      const scale = col.scale ?? 0;
+      const current = byKey.get(`${meta.tableName}.${col.databaseName}`);
+      if (!current || !CONVERTIBLE_DB_TYPES.has(current.data_type)) continue;
+      if (
+        current.data_type === 'numeric' &&
+        current.numeric_precision === precision &&
+        current.numeric_scale === scale
+      ) {
+        continue;
+      }
+      const target = `numeric(${precision},${scale})`;
+      const column = quoteIdent(col.databaseName);
+      await ds.query(
+        `ALTER TABLE ${quoteIdent(meta.tableName)} ALTER COLUMN ${column} TYPE ${target} USING round(${column}::numeric, ${scale})`,
+      );
+      logger.warn(`Converted ${meta.tableName}.${col.databaseName} from ${current.data_type} to ${target}`);
+    }
+  }
+}
+
 /**
  * Data fixes that must run BEFORE synchronize: constraints added to entities would otherwise
  * fail to build on existing data and stop the app from booting.
  */
 async function beforeSynchronize(ds: DataSource): Promise<void> {
+  await convertDecimalColumnsInPlace(ds);
+
   // bookings.bookingCode became unique — suffix older duplicates (oldest booking keeps its code)
   if (await columnExists(ds, 'bookings', 'bookingCode')) {
     // TypeORM returns [rows, affectedCount] for UPDATE statements on postgres
