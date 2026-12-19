@@ -13,6 +13,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import { RoomType } from './room-type.entity';
 import { BookingRoom } from '../../booking/entities/booking-room.entity';
 import { Task } from '../../task/entities/task.entity';
+import { RoomAsset } from '../../asset/entities/room-asset.entity';
 
 export enum RoomStatus {
   AVAILABLE = 'AVAILABLE',
@@ -70,6 +71,9 @@ export class Room {
 
   @OneToMany(() => Task, (task: Task) => task.room)
   tasks: Task[];
+
+  @OneToMany(() => RoomAsset, (asset: RoomAsset) => asset.room)
+  roomAssets: RoomAsset[];
 
   @CreateDateColumn()
   createdAt: Date;

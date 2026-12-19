@@ -33,7 +33,7 @@ export class RoomAsset {
   @Column()
   roomId: string;
 
-  @ManyToOne(() => Room, { onDelete: 'CASCADE' })
+  @ManyToOne(() => Room, (room) => room.roomAssets, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'roomId' })
   room: Room;
 
