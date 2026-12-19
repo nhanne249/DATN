@@ -138,6 +138,10 @@ export const resolveTypeOrmSslConfig = (config: ConfigService) => {
             ? config.get<string>('DB_SYNCHRONIZE') === 'true'
             : config.get<string>('NODE_ENV') !== 'production',
           ssl: resolveTypeOrmSslConfig(config),
+          // Timestamps are stored as UTC wall time (see database/pg-setup.ts). Pin the session
+          // time zone too, so DB-side defaults such as createdAt's now() are UTC as well instead
+          // of following the database server's TimeZone setting (e.g. Asia/Bangkok locally).
+          extra: { options: '-c timezone=UTC' },
         };
       },
       dataSourceFactory: async (options) => {
