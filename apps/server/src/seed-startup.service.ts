@@ -36,6 +36,8 @@ import * as bcrypt from 'bcrypt';
 import { addDays, subDays, format } from 'date-fns';
 import { resolveInitialAdminPassword } from './auth/initial-admin-password';
 import { demoUserPassword, demoSeedRefusal } from './seed-guard';
+import { PermissionService } from './permission/permission.service';
+import { PropertyCustomRole } from './permission/entities/property-custom-role.entity';
 
 function rnd<T>(arr: T[]): T {
     return arr[Math.floor(Math.random() * arr.length)];
@@ -44,7 +46,10 @@ function rnd<T>(arr: T[]): T {
 @Injectable()
 export class SeedService implements OnApplicationBootstrap {
     private readonly logger = new Logger(SeedService.name);
-    constructor(private readonly dataSource: DataSource) { }
+    constructor(
+        private readonly dataSource: DataSource,
+        private readonly permissionService: PermissionService,
+    ) { }
 
     async onApplicationBootstrap() {
         this.logger.log('🌱 [SEED] onApplicationBootstrap triggered');
@@ -115,19 +120,27 @@ export class SeedService implements OnApplicationBootstrap {
             this.logger.log('✓ Admin user created');
         }
 
+        // ── Default custom roles (Quản lý, Lễ tân, Buồng phòng...) — same as a newly registered hotel ──
+        // INTERNAL_USER accounts get their permissions only through customRoleId.
+        await this.permissionService.seedDefaultRolesForProperty(pid);
+        const customRoles = await this.dataSource.getRepository(PropertyCustomRole).find({ where: { propertyId: pid } });
+        const roleIdByName = new Map(customRoles.map((r) => [r.name, r.id]));
+
         // ── Staff users: created when missing; existing accounts keep their password ──
         const staffUsers = [
-            { username: 'manager', phone: '+84900000001', name: 'Nguyễn Văn Quản', password: 'Manager123@' },
-            { username: 'frontdesk', phone: '+84900000002', name: 'Trần Thị Lễ Tân', password: 'Front123@' },
-            { username: 'housekeeping', phone: '+84900000003', name: 'Lê Minh Dọn Phòng', password: 'House123@' },
+            { username: 'manager', phone: '+84900000001', name: 'Nguyễn Văn Quản', password: 'Manager123@', customRole: 'Quản lý' },
+            { username: 'frontdesk', phone: '+84900000002', name: 'Trần Thị Lễ Tân', password: 'Front123@', customRole: 'Lễ tân' },
+            { username: 'housekeeping', phone: '+84900000003', name: 'Lê Minh Dọn Phòng', password: 'House123@', customRole: 'Buồng phòng' },
         ];
         for (const s of staffUsers) {
+            const customRoleId = roleIdByName.get(s.customRole) ?? null;
             const existing = await userRepo.findOne({ where: { username: s.username, propertyId: pid } });
             if (existing) {
-                await userRepo.update(existing.id, { name: s.name, phone: s.phone });
+                // Only fill a missing role, so a role changed by hand is kept
+                await userRepo.update(existing.id, { name: s.name, phone: s.phone, ...(existing.customRoleId ? {} : { customRoleId }) });
             } else {
                 const password = await bcrypt.hash(demoUserPassword(s.password), 10);
-                await userRepo.save(userRepo.create({ username: s.username, phone: s.phone, name: s.name, password, role: ROLE.INTERNAL_USER, propertyId: pid }));
+                await userRepo.save(userRepo.create({ username: s.username, phone: s.phone, name: s.name, password, role: ROLE.INTERNAL_USER, propertyId: pid, customRoleId }));
             }
         }
         this.logger.log('✓ Staff users ensured');
@@ -229,10 +242,16 @@ export class SeedService implements OnApplicationBootstrap {
             const rate = roomTypeRates[room.roomType?.id] || 1000000;
             const totalAmount = rate * nights;
             const status = dayOffset < -1 ? BookingStatus.CHECKED_OUT : dayOffset <= 0 ? BookingStatus.CHECKED_IN : BookingStatus.CONFIRMED;
-            const booking = await bookingRepo.save(bookingRepo.create({ bookingCode: 'BK-' + randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase(), guestId: guest.id, propertyId: pid, checkIn, checkOut, totalAmount, status, source: rnd(['Walk-in', 'Điện thoại', 'Website', 'Booking.com', 'Agoda']) }));
+            const isPaid = status === BookingStatus.CHECKED_OUT;
+            // Booked 1–14 days before arrival (never in the future), so the dashboard — which counts
+            // bookings by the day they were made — spreads them over the period instead of "today".
+            const bookedAt = new Date(Math.min(subDays(checkIn, 1 + Math.floor(Math.random() * 14)).getTime(), now.getTime()));
+            const booking = await bookingRepo.save(bookingRepo.create({ bookingCode: 'BK-' + randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase(), guestId: guest.id, propertyId: pid, checkIn, checkOut, totalAmount, paidAmount: isPaid ? totalAmount : 0, remainingAmount: isPaid ? 0 : totalAmount, status, source: rnd(['Walk-in', 'Điện thoại', 'Website', 'Booking.com', 'Agoda']), createdAt: bookedAt }));
             await bookingRoomRepo.save(bookingRoomRepo.create({ bookingId: booking.id, roomId: room.id, priceAtBooking: rate }));
-            if (status === BookingStatus.CHECKED_OUT) {
-                await paymentRepo.save(paymentRepo.create({ bookingId: booking.id, propertyId: pid, amount: totalAmount + Math.floor(Math.random() * 200000), method: rnd([PaymentMethod.CASH, PaymentMethod.TRANSFER, PaymentMethod.CREDIT_CARD]), status: PaymentStatus.COMPLETED, notes: 'Thanh toán khi trả phòng' }));
+            if (isPaid) {
+                // Paid in full at check-out; kept equal to the booking's paidAmount
+                const paidAt = new Date(Math.min(checkOut.getTime(), now.getTime()));
+                await paymentRepo.save(paymentRepo.create({ bookingId: booking.id, propertyId: pid, amount: totalAmount, method: rnd([PaymentMethod.CASH, PaymentMethod.TRANSFER, PaymentMethod.CREDIT_CARD]), status: PaymentStatus.COMPLETED, notes: 'Thanh toán khi trả phòng', createdAt: paidAt }));
             }
             if (status !== BookingStatus.CONFIRMED && Math.random() > 0.3) {
                 for (let s = 0; s < 1 + Math.floor(Math.random() * 3); s++) {

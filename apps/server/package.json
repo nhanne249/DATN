@@ -10,6 +10,7 @@
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "db:init": "ts-node src/db-init.ts",
     "db:init:prod": "node dist/db-init.js",
+    "seed": "ts-node src/seed-run.ts",
     "seed:demo": "ts-node src/seed-full-demo.ts",
     "start": "nest start",
     "dev": "nest start --watch --preserveWatchOutput",
