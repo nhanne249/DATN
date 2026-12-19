@@ -65,7 +65,7 @@ npm run seed:demo -w server  # thêm dữ liệu demo đầy đủ
 
 | Biến | Ghi chú |
 | --- | --- |
-| `NEXT_PUBLIC_API_URL` | URL của API. Bỏ trống thì gọi `/api` và Next.js proxy tới `API_PROXY_TARGET` |
+| `NEXT_PUBLIC_API_URL` | URL của API. Bỏ trống thì gọi `/api` và Next.js proxy tới `API_PROXY_TARGET` (khuyến nghị). Chỉ đặt khi API cùng site với giao diện: phiên đăng nhập nằm trong cookie httpOnly, nên API ở site khác (vd. `server--x.code.run` so với `client--x.code.run`) biến chúng thành cookie bên thứ ba và trình duyệt chặn cookie bên thứ ba sẽ đăng xuất người dùng ngay sau khi đăng nhập |
 | `API_PROXY_TARGET` | Đích proxy cho `/api/*` (mặc định `http://localhost:3000`) |
 | `NEXT_PUBLIC_DEFAULT_PROPERTY_ID` | (web) khách sạn được chọn sẵn |
 | `NEXT_PUBLIC_HOTEL_SLUG` | (clientpage) slug của khách sạn hiển thị |
@@ -83,7 +83,7 @@ npm run lint -w web
 `Dockerfile` build cả 3 app và chạy bằng PM2 trong một container (cổng 3000–3002):
 
 ```sh
-docker build --build-arg NEXT_PUBLIC_API_URL=https://api.example.com -t hotel-pms .
+docker build -t hotel-pms .   # không truyền NEXT_PUBLIC_API_URL: giao diện gọi /api cùng origin
 docker run -p 3000:3000 -p 3001:3001 -p 3002:3002 --env-file apps/server/.env \
   -v hotel-uploads:/app/apps/server/public/uploads hotel-pms
 ```

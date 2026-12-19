@@ -10,7 +10,11 @@ RUN turbo prune web server clientpage --docker
 FROM node:20-alpine AS installer
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
-ARG NEXT_PUBLIC_API_URL
+# Leave NEXT_PUBLIC_API_URL empty: the web apps then call /api on their own origin and Next.js
+# proxies it to the server in this container (localhost:3000). Pointing it at another site
+# (e.g. server--x.code.run while the UI is on client--x.code.run) makes the httpOnly session
+# cookies third-party, and browsers that block those log the user out right after login.
+ARG NEXT_PUBLIC_API_URL=
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 
 # First copy only the json files to install dependencies
